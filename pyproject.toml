@@ -1,0 +1,44 @@
+[project]
+name = "razormatic"
+version = "0.1.0"
+description = "Rework machine for songs: grid-locked warping, stems, lanes and mastering. Runs locally on a Mac."
+readme = "README.md"
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "soundfile>=0.12",
+    "librosa>=0.10",
+    "pyrubberband>=0.4",
+    "sounddevice>=0.4.6",
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "python-multipart>=0.0.9",
+    # Beat & downbeat tracking (falls back to librosa if missing)
+    "beat-this>=1.0",
+    # Stem separation (Razormatic still works without stems if missing)
+    "demucs>=4.0.1",
+    # keep torch and torchaudio on the same release (they're built together)
+    "torch==2.8.*",
+    "torchaudio==2.8.*",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+razormatic = "razormatic.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.uv]
+# Apple Silicon Macs (and Linux for tests). Intel Macs stopped getting new PyTorch builds.
+environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'", "sys_platform == 'linux'"]
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["razormatic"]

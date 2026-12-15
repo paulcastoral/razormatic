@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Razormatic</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <a class="logo" href="#" id="homeLink">RAZOR<span>MATIC</span></a>
+  <div id="topInfo" class="topinfo"></div>
+  <div class="spacer"></div>
+  <div id="steps" class="steps"></div>
+</header>
+
+<!-- HOME -->
+<section id="home" class="screen">
+  <div class="homewrap">
+    <label id="drop" class="drop">
+      <input type="file" id="fileInput" accept="audio/*,.wav,.aif,.aiff,.flac,.mp3,.m4a">
+      <b>Drop a track here</b>
+      <span>or click to choose a WAV, AIFF, FLAC or MP3</span>
+    </label>
+    <div id="engineStatus" class="engines"></div>
+    <h3>Recent reworks</h3>
+    <div id="projectList" class="plist"></div>
+  </div>
+</section>
+
+<!-- GRID -->
+<section id="grid" class="screen hidden">
+  <div class="cols">
+    <aside class="colL">
+      <div class="card">
+        <div class="lbl">SOURCE</div>
+        <b id="gName"></b>
+        <div id="gMeta" class="mono dim"></div>
+      </div>
+      <div class="card">
+        <div class="lbl">ANALYSIS</div>
+        <div id="gChecks" class="checks"></div>
+      </div>
+      <div id="gDriftNote" class="note hidden"></div>
+    </aside>
+
+    <main class="colC">
+      <div class="card grow">
+        <div class="row">
+          <b class="h">GRID CHECK</b><span class="dim">click to place the playhead · red = downbeats, blue = beats</span>
+          <div class="spacer"></div>
+          <label class="dim">view <select id="gZoom"><option value="4">4 bars</option><option value="8" selected>8 bars</option><option value="16">16 bars</option></select></label>
+        </div>
+        <div class="canvaswrap" id="gWrap"><div class="playhead" id="gHead"></div></div>
+        <div class="canvaswrap small" id="gOvWrap"><div class="playhead" id="gOvHead"></div></div>
+        <div class="row wrap">
+          <button id="gPlay" class="btn accent">▶ Play with click</button>
+          <span class="dim">Bar 1:</span>
+          <button class="btn" data-nudge="-1b">← 1 beat</button>
+          <button class="btn" data-nudge="1b">1 beat →</button>
+          <button class="btn" data-nudge="-10ms">← 10 ms</button>
+          <button class="btn" data-nudge="10ms">10 ms →</button>
+          <button class="btn" id="gSetBar1">Set bar 1 at playhead</button>
+          <div class="spacer"></div>
+          <span id="gBar1" class="mono dim"></span>
+        </div>
+      </div>
+      <div class="card">
+        <div class="row"><b class="h">TEMPO ACROSS THE TRACK</b><span class="dim">each two bars' real tempo vs. the straight grid</span></div>
+        <div class="canvaswrap drift"><canvas id="gDrift"></canvas></div>
+      </div>
+    </main>
+
+    <aside class="colR">
+      <div class="card">
+        <div class="lbl">TEMPO</div>
+        <div class="bigrow"><input id="gBpm" class="big mono" type="number" step="0.01"><span class="dim">BPM grid</span></div>
+        <div id="gBpmDet" class="mono dim"></div>
+        <div class="row"><button class="btn f1" id="gHalf">½×</button><button class="btn f1" id="gDouble">2×</button><button class="btn f2" id="gTap">Tap tempo</button></div>
+      </div>
+      <div class="card">
+        <div class="lbl">KEY · pick if it sounds off</div>
+        <div id="gKeys" class="keys"></div>
+      </div>
+      <div class="card">
+        <div class="lbl">GRID MODE</div>
+        <button class="opt" data-mode="fixed"><b>Fixed grid</b> · recommended<br><span>Warp every beat onto a straight grid. Drift is gone; new drums and DJ mixing stay locked.</span></button>
+        <button class="opt" data-mode="keep"><b>Keep the feel</b><br><span>Leave the original timing.</span></button>
+        <label class="check"><input type="checkbox" id="gStems" checked> Split into 4 stems (Demucs)</label>
+      </div>
+      <div class="spacer"></div>
+      <button id="gGo" class="btn go">WARP &amp; SPLIT STEMS →</button>
+    </aside>
+  </div>
+</section>
+
+<!-- MAIN -->
+<section id="main" class="screen hidden">
+  <div class="mbar">
+    <button id="mPlay" class="btn accent sq" title="Play / stop (space)">▶</button>
+    <button id="mStop" class="btn sq" title="Back to start">■</button>
+    <div class="chip mono"><span class="dim">BPM</span> <b id="mBpm"></b></div>
+    <div class="chip mono"><span class="dim">KEY</span> <b id="mKey"></b></div>
+    <div class="chip mono"><span class="dot"></span><b id="mGridMode"></b></div>
+    <div class="chip mono"><span class="dim">POS</span> <b id="mPos">1.1</b></div>
+    <label class="dim">view <select id="mZoom"><option value="8">8 bars</option><option value="16">16 bars</option><option value="32" selected>32 bars</option><option value="64">64 bars</option><option value="0">all</option></select></label>
+    <label class="check"><input type="checkbox" id="mClick"> click</label>
+    <div class="spacer"></div>
+    <button id="mRegrid" class="btn">Re-grid</button>
+    <button id="mRender" class="btn accent">Render mix</button>
+  </div>
+  <div class="ovrow">
+    <div class="lanehead dim">OVERVIEW</div>
+    <div class="canvaswrap ov" id="mOvWrap"><div class="viewbox" id="mViewBox"></div><div class="playhead" id="mOvHead"></div></div>
+  </div>
+  <div class="ruler"><div class="lanehead dim">LANES</div><div class="canvaswrap rul"><canvas id="mRuler"></canvas></div></div>
+  <div id="lanes" class="lanes"></div>
+  <div class="detail">
+    <div class="dhead"><b id="dTitle">Click a lane</b><span id="dSub" class="dim"></span></div>
+    <div id="dBody" class="dbody"></div>
+  </div>
+</section>
+
+<!-- JOB OVERLAY -->
+<div id="overlay" class="overlay hidden">
+  <div class="ovbox">
+    <b id="oTitle">Working…</b>
+    <div class="bar"><div id="oBar"></div></div>
+    <span id="oMsg" class="dim"></span>
+  </div>
+</div>
+<audio id="fallbackAudio" preload="auto"></audio>
+<script src="/static/app.js"></script>
+</body>
+</html>

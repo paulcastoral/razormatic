@@ -1,0 +1,69 @@
+# Razormatic
+
+A rework machine for songs. Drop in a track and Razormatic reads its tempo, bar 1
+and key. It warps the track onto a straight, fixed grid and splits it into stems,
+ready for edits, new drums and samples. Everything runs locally on the Mac.
+
+## Setup (M2 Mac)
+
+```sh
+brew install rubberband ffmpeg   # Rubber Band = pitch-locked warping
+git clone https://github.com/paulcastoral/razormatic
+cd razormatic
+uv run razormatic                # opens http://127.0.0.1:8765
+```
+
+The first run takes a few minutes. uv installs Python 3.12, PyTorch, Beat This!
+and Demucs, and the first analysis and stem split each download a model (~80 MB
+each). After that, everything works offline.
+
+## Using it
+
+1. **Load:** drop a WAV, AIFF, FLAC or MP3 on the home screen.
+2. **Set the grid:** check that the red downbeat lines sit on the kicks.
+   - Click the waveform to place the playhead. **Play with click** (or space) plays the track with a click on the grid.
+   - Bar 1 on the wrong beat? Use **← 1 beat / 1 beat →**, or **Set bar 1 at playhead**.
+   - Lines a hair early or late? Use **10 ms** nudges.
+   - Wrong tempo? Use **½× / 2×**, type a BPM, or tap.
+   - Pick another key if the top guess sounds wrong.
+   - **Fixed grid** warps every beat onto the straight grid. **Keep the feel** leaves the original timing.
+3. **Warp & split stems:** a 6–7 minute track takes a few minutes on the M2.
+4. **Rework:** the stems appear as lanes on a locked grid.
+   - Each lane has mute, solo and gain.
+   - Click the overview or a lane to move the playhead, and change the view from 8 bars to the whole track.
+   - Shift-scroll moves through the track.
+   - **Render mix** writes `<name> (Razor Rework).wav`.
+
+Projects live in `~/Razormatic/projects/<track>/`: the source, `warped.wav`, `stems/`, `exports/` and `project.json`.
+
+## Command line
+
+```sh
+uv run razormatic analyze track.wav     # tempo, bar 1, drift, key
+uv run razormatic warp track.wav        # writes "track (Razor grid).wav"
+uv run razormatic stems track.wav       # drums / bass / vocals / other
+uv run pytest                           # engine tests on a synthetic drifting track
+```
+
+## How it works
+
+| Step | Engine | Fallback |
+|---|---|---|
+| Beats & downbeats | [Beat This!](https://github.com/CPJKU/beat_this) (ISMIR 2024), on the M2 GPU | librosa beat tracker |
+| Beat timing | each beat snapped onto its transient (~1.5 ms resolution) | |
+| Grid | straight-line fit through every beat, rounded to a clean BPM | |
+| Key | harmonic part of the track → chroma → Krumhansl key profiles, top 3 | |
+| Warp | Rubber Band time-map: every beat moved onto its grid line, pitch locked | varispeed (drift under 1% moves pitch a few cents) |
+| Stems | Demucs `htdemucs`, run after warping so stems sit on the grid | one full-track lane |
+| Playback | Python plays through the Mac's audio output, with the same mixer as Render | browser plays `warped.wav` |
+| Waveforms | rekordbox-style: lows red, mids green, highs blue | |
+
+## Roadmap
+
+- [x] **Phase 1:** load, analyze, set the grid, warp, stems, lanes, playback, render
+- [ ] **Phase 2:** beat-select edit mode (1–128 beats; copy, paste, insert, repeat), on the whole track or one stem
+- [ ] **Phase 3:** sampler editor (pitch / repitch, trim, slice, pads, DJS-1000 kit export) and auto-suggested samples
+- [ ] **Phase 4:** extra lanes: drum steps, one-shots, loops, key-snapped samples; second source slot
+- [ ] **Phase 5:** mastering: reference matching (Matchering), loudness targets, A/B, export options
+
+The UI mockups for every phase are on the design canvas.

@@ -311,6 +311,16 @@ def delete_step_lane(pid: str, lid: str):
 
 
 # ------------------------------------------------------------------ edit mode
+@app.get("/api/projects/{pid}/arranged.wav")
+def arranged_wav(pid: str):
+    p = get(pid)
+    if not p.meta["out"].get("arrangement"):
+        return FileResponse(p.path("warped.wav"), headers={"Cache-Control": "no-store"})
+    buf = io.BytesIO()
+    sf.write(buf, p.arranged_mix(), audio.SR, format="WAV", subtype="PCM_16")
+    return Response(buf.getvalue(), media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
 @app.post("/api/projects/{pid}/edit")
 def edit(pid: str, body: dict):
     p = get(pid)

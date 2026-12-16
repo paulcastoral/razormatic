@@ -43,7 +43,7 @@ const P = {
     this.fallback = !(S.status && S.status.player && S.status.player.available);
     if (this.fallback) {
       const a = $("#fallbackAudio");
-      a.src = `/api/projects/${S.project.id}/file/${which === "source" ? sourceFile() : "warped.wav"}`;
+      a.src = which === "source" ? `/api/projects/${S.project.id}/file/${sourceFile()}` : `/api/projects/${S.project.id}/arranged.wav?v=${Date.now()}`;
       this.pos = 0;
       return;
     }
@@ -118,10 +118,25 @@ function fit(canvas) {
 }
 
 // rekordbox-style: lows red, mids green, highs blue; height = peak
+// song time -> time in the warped track, through the edit-mode arrangement
+function arrMap(t) {
+  const segs = S.project && S.project.out && S.project.out.arrangement;
+  if (!segs || !segs.length) return t;
+  let acc = 0;
+  for (const [src, len] of segs) { if (t < acc + len) return src + (t - acc); acc += len; }
+  return -1;
+}
+function arrSeams() {   // where the edits join, in song time
+  const segs = (S.project && S.project.out && S.project.out.arrangement) || [];
+  const out = []; let acc = 0;
+  segs.forEach(([, len], i) => { if (i) out.push(acc); acc += len; });
+  return out;
+}
 function drawWave(canvas, wave, t0, t1, opts = {}) {
   const { ctx, w, h } = fit(canvas);
   ctx.fillStyle = opts.bg || "#000"; ctx.fillRect(0, 0, w, h);
   if (!wave) return;
+  const M = opts.map || ((t) => t);
   const ps = wave.per_second, n = wave.peak.length, mid = h / 2;
   const gain = opts.gain ?? 1;
   const bucketsPerPx = ((t1 - t0) * ps) / w;
@@ -129,13 +144,15 @@ function drawWave(canvas, wave, t0, t1, opts = {}) {
     let pk = 0, lo = 0, mi = 0, hi = 0;
     if (bucketsPerPx < 1) {
       // zoomed in past the data: blend the two nearest buckets so it stays smooth
-      const f = (t0 + ((x + 0.5) / w) * (t1 - t0)) * ps - 0.5;
+      const f = M(t0 + ((x + 0.5) / w) * (t1 - t0)) * ps - 0.5;
       const i = Math.floor(f), u = f - i;
       if (i < 0 || i + 1 >= n) continue;
       const mix = (arr) => arr[i] * (1 - u) + arr[i + 1] * u;
       pk = mix(wave.peak); lo = mix(wave.low); mi = mix(wave.mid); hi = mix(wave.high);
     } else {
-      const a = Math.floor((t0 + (x / w) * (t1 - t0)) * ps), b = Math.max(a + 1, Math.floor((t0 + ((x + 1) / w) * (t1 - t0)) * ps));
+      const ta = M(t0 + (x / w) * (t1 - t0));
+      if (ta < 0) continue;
+      const a = Math.floor(ta * ps), b = Math.max(a + 1, Math.floor((ta + (t1 - t0) / w) * ps));
       if (b <= 0 || a >= n) continue;
       let c = 0;
       for (let i = Math.max(0, a); i < Math.min(n, b); i++) {
@@ -473,15 +490,17 @@ function drawClipLane(canvas, wave, t0, t1, o, color, name, off) {
     if (isBar && bars > 120 && barNo % 16) continue;
     const x = Math.round(px(o.bar1 + k * per));
     if (x < x0 || x > x1) continue;
-    ctx.fillStyle = isBar ? "rgba(0,0,0,.22)" : "rgba(0,0,0,.08)";
-    ctx.fillRect(x, strip + 1, 1, h - strip - 1);
+    ctx.fillStyle = isBar ? (S.edit ? "rgba(0,0,0,.45)" : "rgba(0,0,0,.22)") : S.edit ? "rgba(0,0,0,.16)" : "rgba(0,0,0,.08)";
+    ctx.fillRect(x, strip + 1, isBar && S.edit ? 2 : 1, h - strip - 1);
   }
   // waveform
   if (wave) {
     const ps = wave.per_second, n = wave.peak.length, top = strip + 3, mid = top + (h - top) / 2, half = (h - top) / 2 - 3;
     ctx.fillStyle = off ? "rgba(20,20,22,.55)" : "rgba(17,18,20,.88)";
     for (let x = Math.floor(x0); x < x1; x++) {
-      const a = Math.floor((t0 + (x / w) * (t1 - t0)) * ps), b = Math.max(a + 1, Math.floor((t0 + ((x + 1) / w) * (t1 - t0)) * ps));
+      const ta = arrMap(t0 + (x / w) * (t1 - t0));
+      if (ta < 0) continue;
+      const a = Math.floor(ta * ps), b = Math.max(a + 1, Math.floor((ta + (t1 - t0) / w) * ps));
       let pk = 0;
       for (let i = Math.max(0, a); i < Math.min(n, b); i++) pk = Math.max(pk, wave.peak[i]);
       const amp = (pk / 255) * half;
@@ -508,7 +527,8 @@ async function showMain() {
     if (n !== "mix" && n !== "samples" && !isStep(n)) S.waves[n] = await api("GET", `/api/projects/${p.id}/file/stems/wave_${n}.json`);
   }
   S.clips = await api("GET", `/api/projects/${p.id}/clips`);
-  S.selClip = null;
+  S.selClip = null; S.edSel = null;
+  S.edInfo = { undo: p.undo || 0, redo: p.redo || 0, clipboard: null };
   await loadClipPeaks();
   buildLanes(names);
   await P.load("mix");
@@ -597,7 +617,7 @@ function drawMain() {
   S.main.view0 = Math.max(0, Math.min(S.main.view0, Math.max(0, o.duration - span)));
   const t0 = S.main.view0, t1 = t0 + span;
   const ov = $("#mOvWrap");
-  drawWave(layer(ov, "w"), S.waves.mix, 0, o.duration, { bg: "#0b0b0c" });
+  drawWave(layer(ov, "w"), S.waves.mix, 0, o.duration, { bg: "#0b0b0c", map: arrMap });
   const vb = $("#mViewBox");
   vb.style.left = `${(t0 / o.duration) * 100}%`; vb.style.width = `${Math.min(100, (span / o.duration) * 100)}%`;
   // ruler
@@ -617,6 +637,12 @@ function drawMain() {
     const x = ((o.bar1 + b * barLen - t0) / span) * w;
     ctx.fillRect(Math.round(x), 8, 1, h - 8); ctx.fillText(String(b + 1), x + 3, 12);
   }
+  ctx.fillStyle = "#3b82f6";        // edit joins
+  for (const j of arrSeams()) {
+    const x = ((j - t0) / span) * w;
+    if (x < -4 || x > w + 4) continue;
+    ctx.beginPath(); ctx.moveTo(x - 4, h); ctx.lineTo(x + 4, h); ctx.lineTo(x, h - 6); ctx.fill();
+  }
   const solo = Object.values(S.lanes).some((v) => v.solo);
   for (const n of Object.keys(S.lanes)) {
     const wrap = $(`.lane[data-lane="${n}"] .canvaswrap`), st = S.lanes[n];
@@ -628,6 +654,7 @@ function drawMain() {
   }
   drawRanges();
   drawLoopBand();
+  drawEditSel();
   // overview: rekordbox style plus a red phrase grid (every 4 bars, brighter every 16)
   const oc = layer(ov, "g"), og = fit(oc), barLen2 = 4 * (60 / o.bpm);
   for (let b = 0; o.bar1 + b * barLen2 < o.duration; b += 4) {
@@ -717,6 +744,7 @@ $("#mRender").onclick = async () => {
 function selectLane(n) {
   S.sel = n;
   closeSampler();
+  if (S.edit) { $$(".lane").forEach((l) => l.classList.toggle("sel", l.dataset.lane === n)); setDetailBig(false); return showEditPanel(); }
   if (isStep(n)) return selectStepLane(n);
   setDetailBig(false);
   if (n === "samples") return selectSamplesLane();
@@ -921,6 +949,17 @@ document.addEventListener("keydown", async (e) => {
   if (e.target.matches("input[type=number], input[type=text]")) return;
   if (e.code === "Escape" && SM.open && SM.sel) { SM.sel = null; drawSampleWave(); showSel(); return; }
   if (e.code === "Escape" && S.screen === "main" && S.range) { setRange(null); return; }
+  if (S.screen === "main" && !SM.open) {
+    const mod = e.metaKey || e.ctrlKey;
+    if (e.code === "KeyE" && !mod) { setEditMode(!S.edit); return; }
+    if (mod && e.code === "KeyZ") { e.preventDefault(); doEdit(e.shiftKey ? "redo" : "undo").catch((err) => flash(err.message)); return; }
+    if (S.edit) {
+      if (e.code === "Escape" && S.edSel) { S.edSel = null; drawEditSel(); showEditPanel(); return; }
+      const op = mod && { KeyC: "copy", KeyX: "cut", KeyV: "paste", KeyD: "repeat" }[e.code];
+      if (op) { e.preventDefault(); doEdit(op).catch(alertErr); return; }
+      if ((e.code === "Delete" || e.code === "Backspace") && S.edSel) { e.preventDefault(); doEdit("delete").catch(alertErr); return; }
+    }
+  }
   if (e.code === "KeyL" && S.screen === "main" && !e.metaKey && !e.ctrlKey) { $("#mLoop").click(); return; }
   if ((e.code === "ArrowLeft" || e.code === "ArrowRight") && S.screen === "main" && loopRegion()) {
     // beat jump the loop: by its own length, or one beat with shift
@@ -1106,6 +1145,128 @@ async function removeClip(cid) {
   S.clips = await api("DELETE", `/api/projects/${S.project.id}/clips/${cid}`);
   S.selClip = null; drawMain(); selectSamplesLane();
 }
+
+// ------------------------------------------------------------ edit mode (rekordbox style)
+// Select whole beats across every lane, then delete / cut / copy / paste / repeat them.
+// The audio on disk never changes: the server keeps an arrangement, with undo.
+S.edit = false; S.edSel = null; S.edInfo = { undo: 0, redo: 0, clipboard: null };
+const beatLen = () => 60 / S.project.out.bpm;
+const snapBeat = (t, q) => {   // onto the grid, never finer than one beat
+  const o = S.project.out, step = beatLen() * Math.max(1, q || S.quant || 1);
+  return Math.max(0, Math.min(o.duration, o.bar1 + Math.round((t - o.bar1) / step) * step));
+};
+function setEditMode(on) {
+  S.edit = on;
+  $("#mEdit").classList.toggle("editing", on);
+  $("#main").classList.toggle("editing", on);
+  if (!on) S.edSel = null;
+  else { setRange(null); if (SM.open) closeSampler(); }
+  drawMain();
+  if (on) showEditPanel(); else if (S.sel) selectLane(S.sel);
+}
+function drawEditSel() {
+  let box = $("#editSel");
+  const lanesEl = $("#lanes");
+  if (!S.edit || !S.edSel || S.screen !== "main") { if (box) box.remove(); return; }
+  if (!box) { box = document.createElement("div"); box.id = "editSel"; lanesEl.appendChild(box); }
+  const laneW = lanesEl.clientWidth - 200, span = mainSpan(), r = S.edSel;
+  const l = ((r.t0 - S.main.view0) / span) * laneW, rr = ((r.t1 - S.main.view0) / span) * laneW;
+  box.style.left = `${200 + Math.max(0, l)}px`;
+  box.style.width = `${Math.max(0, Math.min(laneW, rr) - Math.max(0, l))}px`;
+  box.style.height = `${lanesHeight()}px`;
+  box.style.display = rr < 0 || l > laneW ? "none" : "block";
+  box.innerHTML = `<span>${rangeText(r).replace(" · ", "<br>")}</span>`;
+}
+// in edit mode a drag on any lane selects across all of them
+$("#lanes").addEventListener("mousedown", (e) => {
+  if (!S.edit || e.button !== 0) return;
+  const wrap = e.target.closest(".canvaswrap"); if (!wrap) return;
+  e.stopPropagation(); e.preventDefault();
+  const rect = wrap.getBoundingClientRect(), span = mainSpan();
+  const tAt = (x) => S.main.view0 + ((x - rect.left) / rect.width) * span;
+  const x0 = e.clientX, a = e.shiftKey && S.edSel ? S.edSel.t0 : snapBeat(tAt(x0));
+  let moved = false;
+  const move = (ev) => {
+    if (!moved && Math.abs(ev.clientX - x0) < 4) return;
+    moved = true;
+    const b = snapBeat(tAt(ev.clientX));
+    S.edSel = b === a ? null : { t0: Math.min(a, b), t1: Math.max(a, b) };
+    drawEditSel();
+  };
+  const up = (ev) => {
+    window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up);
+    if (!moved) {
+      if (e.shiftKey && S.edSel) { const b = snapBeat(tAt(ev.clientX)); S.edSel = { t0: Math.min(S.edSel.t0, b), t1: Math.max(S.edSel.t1, b) }; }
+      else { S.edSel = null; P.seek(snapBeat(tAt(ev.clientX), 1)); }
+    }
+    drawEditSel(); showEditPanel();
+  };
+  window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
+}, true);
+function showEditPanel() {
+  if (!S.edit) return;
+  const o = S.project.out, r = S.edSel, per = beatLen(), info = S.edInfo;
+  const bars = (t) => `${+(t / (4 * per)).toFixed(2)} bars`;
+  $("#dTitle").textContent = "EDIT MODE";
+  $("#dSub").textContent = "drag across the lanes to select whole beats · shift-click extends · edits move every lane together";
+  const pads = [1, 2, 4, 8, 16, 32, 64, 128].map((b) => `<button class="bsel${r && Math.abs((r.t1 - r.t0) / per - b) < 0.01 ? " on" : ""}" data-beats="${b}"><b>${b}</b><span>BEAT${b > 1 ? "S" : ""}</span></button>`).join("");
+  const dis = r ? "" : "disabled";
+  $("#dBody").innerHTML = `
+    <div class="col"><span class="k">SELECTION</span>${r ? `<span class="mono big2">${rangeText(r)}</span><span class="mono dim">from ${barPos(r.t0)}</span>` : `<span class="dim">none · paste goes in at ${barPos(snapBeat(P.now(), 1))}</span>`}</div>
+    <div class="col"><span class="k">BEAT SELECT · from ${r ? "the selection" : "the playhead"}</span><div class="bselgrid">${pads}</div></div>
+    <div class="col"><span class="k">EDIT</span>
+      <div class="row"><button class="btn" id="eCopy" ${dis} title="⌘C">Copy</button><button class="btn" id="eCut" ${dis} title="⌘X">Cut</button><button class="btn" id="eDel" ${dis} title="Delete">Delete</button>
+        <button class="btn" id="ePaste" ${info.clipboard ? "" : "disabled"} title="⌘V: insert at the playhead">Paste${info.clipboard ? ` · ${bars(info.clipboard)}` : ""}</button></div>
+      <div class="row"><span class="dim" style="width:52px">Repeat</span>${[1, 2, 4].map((n) => `<button class="btn eRep" data-n="${n}" ${dis} title="${n === 1 ? "⌘D: " : ""}insert ${n} cop${n === 1 ? "y" : "ies"} right after">×${n}</button>`).join("")}</div>
+    </div>
+    <div class="col"><span class="k">HISTORY</span>
+      <div class="row"><button class="btn" id="eUndo" ${info.undo ? "" : "disabled"} title="⌘Z">↶ Undo</button><button class="btn" id="eRedo" ${info.redo ? "" : "disabled"} title="⇧⌘Z">↷ Redo</button></div>
+      <span class="mono dim">song ${bars(o.duration - o.bar1)} · ${fmtTime(o.duration)}</span></div>`;
+  $$("#dBody .bsel").forEach((b) => (b.onclick = () => {
+    const start = r ? r.t0 : snapBeat(P.now(), 1);
+    S.edSel = { t0: start, t1: Math.min(o.duration, start + +b.dataset.beats * per) };
+    drawEditSel(); showEditPanel();
+  }));
+  const go = (op, extra) => doEdit(op, extra).catch(alertErr);
+  if (r) {
+    $("#eCopy").onclick = () => go("copy"); $("#eCut").onclick = () => go("cut"); $("#eDel").onclick = () => go("delete");
+    $$(".eRep").forEach((b) => (b.onclick = () => go("repeat", { times: +b.dataset.n })));
+  }
+  if (info.clipboard) $("#ePaste").onclick = () => go("paste");
+  if (info.undo) $("#eUndo").onclick = () => go("undo");
+  if (info.redo) $("#eRedo").onclick = () => go("redo");
+}
+const fmtTime = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+async function doEdit(op, extra = {}) {
+  const r = S.edSel, at = snapBeat(P.now(), 1);
+  if (["copy", "cut", "delete", "repeat"].includes(op) && !r) return;
+  const st = await api("POST", `/api/projects/${S.project.id}/edit`, { op, a: r && r.t0, b: r && r.t1, at, ...extra });
+  S.edInfo = { undo: st.undo, redo: st.redo, clipboard: st.clipboard };
+  if (op === "copy") { flash(`Copied ${rangeText(r).split(" · ")[0]}`); return showEditPanel(); }
+  // the song changed: lanes, clips, steps and length all come back from the server
+  S.project.out = st.out; S.clips = st.clips; S.steps = st.steps;
+  P.dur = st.out.duration;
+  if (S.loopAll || S.looping) { S.looping = false; setLoopAll(null); P.setLoop(null); }
+  if (op === "delete" || op === "cut") S.edSel = null;
+  else if (op === "paste") S.edSel = { t0: at, t1: at + st.clipboard };
+  else if (op === "undo" || op === "redo") S.edSel = null;
+  const o = st.out, names = (o.stems && o.stems.length ? o.stems : ["mix"]).concat(["samples"], S.steps.map((l) => `steps:${l.id}`));
+  const keep = S.lanes; S.lanes = {};
+  for (const n of names) S.lanes[n] = keep[n] || laneDefaults();
+  await loadClipPeaks();
+  buildLanes(names); laneChanged(names[0]);
+  if (P.fallback) { const a = $("#fallbackAudio"), t = a.currentTime, was = P.playing; a.src = `/api/projects/${S.project.id}/arranged.wav?v=${Date.now()}`; a.currentTime = Math.min(t, o.duration); if (was) a.play(); }
+  S.main.view0 = Math.min(S.main.view0, Math.max(0, o.duration - mainSpan()));
+  drawMain(); showEditPanel();
+  flash({ delete: "Deleted", cut: "Cut", paste: "Pasted", repeat: "Repeated", undo: "Undone", redo: "Redone" }[op]);
+}
+function flash(msg) {
+  let f = $("#flash");
+  if (!f) { f = document.createElement("div"); f.id = "flash"; document.body.appendChild(f); }
+  f.textContent = msg; f.classList.add("on");
+  clearTimeout(f._t); f._t = setTimeout(() => f.classList.remove("on"), 1100);
+}
+$("#mEdit").onclick = () => setEditMode(!S.edit);
 
 // ------------------------------------------------------------ drum step lanes
 // A 16th-note pattern of samples (1, 2 or 4 bars) repeated over a stretch of bars.

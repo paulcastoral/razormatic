@@ -306,6 +306,10 @@ class EditMixin:
     def lane_array(self, name: str) -> np.ndarray:
         return arrange.render(_load_cached(self.lane_files()[name]), self.segs(), audio.SR)
 
+    def arranged_mix(self) -> np.ndarray:
+        """The warped full track as arranged (browser playback when there's no audio device)."""
+        return arrange.render(_load_cached(self.path("warped.wav")), self.segs(), audio.SR)
+
     def lane_arrays(self) -> dict:
         return {n: self.lane_array(n) for n in self.lane_files()}
 

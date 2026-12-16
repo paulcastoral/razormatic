@@ -1,5 +1,6 @@
 """Engine checks on a synthetic drifting track. Run: uv run pytest"""
 import numpy as np
+from pathlib import Path
 
 from razormatic.analyze import analyze, suggest_bpm
 from razormatic.player import Player
@@ -291,3 +292,41 @@ def test_warp_follows_tempo_not_wobbly_beats():
     m = np.interp(drifting, s, d)
     err = m - (b1 + np.round((m - b1) / p) * p)
     assert np.ptp(err[8:-8]) < 0.02
+
+
+def test_export_mix_stems_lane_range_normalize(tmp_path, monkeypatch):
+    import soundfile as sf
+    from razormatic import export as ex
+    monkeypatch.setattr(ex, "EXPORTS", tmp_path / "exports")
+    sr = 44100
+
+    class Fake:
+        meta = {"name": "My Song: v2", "out": {"duration": 4.0, "bpm": 120.0, "bar1": 0.0}}
+        def lane_files(self): return {"drums": None, "bass": None}
+        def extra_lanes(self): return {"samples": np.full((sr, 2), 0.1, dtype=np.float32)}   # 1 s long, shorter than the song
+        def lane_names(self): return ["drums", "bass", "samples"]
+        def lane_label(self, n): return n.capitalize()
+        def processed_lane(self, n, st, extra=None):
+            if n == "samples":
+                return extra["samples"] * float(10 ** (st.get("gain_db", 0) / 20))
+            return np.full((4 * sr, 2), 0.2 if n == "drums" else 0.0, dtype=np.float32)
+        def mixdown(self, lanes, progress=None):
+            return self.processed_lane("drums", {}) + np.pad(self.extra_lanes()["samples"], ((0, 3 * sr), (0, 0)))
+    p = Fake()
+    r = ex.export(p, {"what": "mix"}, {})
+    assert len(r["files"]) == 1 and r["files"][0].endswith("My Song v2.wav")
+    y, s = sf.read(r["files"][0])
+    assert s == sr and len(y) == 4 * sr and abs(y[0, 0] - 0.3) < 1e-4
+    # stems: silent lanes skipped, all the same length, numbered, one zip
+    r = ex.export(p, {"what": "stems", "format": "wav16", "sr": 48000}, {})
+    names = [Path(f).name for f in r["files"]]
+    assert names == ["My Song v2 - 01 Drums.wav", "My Song v2 - 03 Samples.wav"] and r["zip"].endswith("stems.zip")
+    lens = {sf.info(f).frames for f in r["files"]}
+    assert lens == {4 * 48000} and sf.info(r["files"][0]).subtype == "PCM_16"
+    # one lane, a range, normalized to -1 dB
+    r = ex.export(p, {"what": "lane", "lane": "drums", "range": [1.0, 3.0], "range_label": "3.1-5.1", "normalize": True, "format": "flac"}, {})
+    y, _ = sf.read(r["files"][0])
+    assert len(y) == 2 * sr and abs(np.max(np.abs(y)) - 10 ** (-1 / 20)) < 1e-3 and r["files"][0].endswith("bars 3.1-5.1.flac")
+    import pytest
+    with pytest.raises(ValueError):
+        ex.export(p, {"what": "lane", "lane": "nope"}, {})

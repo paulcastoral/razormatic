@@ -519,11 +519,11 @@ function drawClipLane(canvas, wave, t0, t1, o, color, name, off) {
 async function showMain() {
   setScreen("main"); steps(4);
   const p = S.project, o = p.out;
-  $("#topInfo").textContent = `${p.name} · ${o.mode === "fixed" ? `warped with ${o.warp_engine}${o.warp_style ? ` · ${o.warp_style}` : ""}` : "original timing"}`;
-  $("#topInfo").title = o.warp_style ? `Warp: ${o.warp_style}. Biggest speed change between warp markers: ${o.warp_wobble}%` : "";
+  $("#topInfo").textContent = p.name;
+  $("#mStatus").title = o.warp_style ? `Warp: ${o.warp_style}. Biggest speed change between warp markers: ${o.warp_wobble}%` : "";
   $("#mBpm").textContent = Number(o.bpm).toFixed(2);
   $("#mKey").textContent = o.key || "—";
-  $("#mGridMode").textContent = o.mode === "fixed" ? "GRID LOCKED" : "ORIGINAL FEEL";
+  updateStatus(); updateUndo();
   S.waves.mix = await api("GET", `/api/projects/${p.id}/file/wave_mix.json`);
   S.steps = await api("GET", `/api/projects/${p.id}/steps`);
   const names = (o.stems && o.stems.length ? o.stems : ["mix"]).concat(["samples"], S.steps.map((l) => `steps:${l.id}`));
@@ -548,6 +548,7 @@ let rulerReady = false;
 function buildLanes(names) {
   if (!rulerReady) { attachRulerLoop(); rulerReady = true; }
   const box = $("#lanes"); box.innerHTML = "";
+  updateStatus();
   for (const n of names) {
     const el = document.createElement("div");
     el.className = "lane"; el.dataset.lane = n;
@@ -660,6 +661,7 @@ function drawMain() {
   }
   drawRanges();
   drawLoopBand();
+  drawAdded();
   drawEditSel();
   // overview: rekordbox style plus a red phrase grid (every 4 bars, brighter every 16)
   const oc = layer(ov, "g"), og = fit(oc), barLen2 = 4 * (60 / o.bpm);
@@ -736,17 +738,6 @@ $("#mLoopLen").onchange = () => {
 };
 $("#lanesHead").onclick = () => foldAll();
 $("#mRegrid").onclick = () => { P.stop(true); showGrid(); };
-$("#mRender").onclick = async () => {
-  const r = await api("POST", `/api/projects/${S.project.id}/render`, { lanes: S.lanes });
-  try {
-    const path = await runJob(r.job, "Rendering the mix");
-    const rel = path.split(`/${S.project.id}/`)[1];
-    $("#dTitle").textContent = "Rendered";
-    $("#dSub").textContent = "";
-    $("#dBody").innerHTML = `<div><span class="k">SAVED TO</span><span class="mono">${esc(path)}</span></div><div><span class="k">DOWNLOAD</span><a href="/api/projects/${S.project.id}/file/${encodeURI(rel)}" download>${esc(rel.split("/").pop())}</a></div>`;
-  } catch (e) { alertErr(e); }
-};
-
 function selectLane(n) {
   S.sel = n;
   closeSampler();
@@ -920,6 +911,7 @@ function attachRangeSelect(wrap, lane) {
 function updatePlayButtons() {
   $("#gPlay").textContent = P.playing ? "■ Stop" : "▶ Play with click";
   $("#mPlay").textContent = P.playing ? "❚❚" : "▶";
+  $("#mPlay").classList.toggle("on", P.playing);
 }
 function tick() {
   const t = P.now();
@@ -940,6 +932,7 @@ function tick() {
     $("#mOvHead").style.left = `${(t / o.duration) * 100}%`;
     const per = 60 / o.bpm, beat = Math.floor((t - o.bar1) / per);
     $("#mPos").textContent = `${Math.floor(beat / 4) + 1}.${((beat % 4) + 4) % 4 + 1}`;
+    $("#mTime").textContent = `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, "0")}`;
     stepPlayhead(t);
   }
   if (P.fallback && P.playing && $("#fallbackAudio").paused) { P.playing = false; updatePlayButtons(); }
@@ -954,6 +947,7 @@ requestAnimationFrame(tick);
 document.addEventListener("keydown", async (e) => {
   if (e.target.matches("input[type=number], input[type=text]")) return;
   if (e.code === "Escape" && SM.open && SM.sel) { SM.sel = null; drawSampleWave(); showSel(); return; }
+  if (!$("#exportDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#exportDlg").classList.add("hidden"); return; }
   if (e.code === "Escape" && S.screen === "main" && S.range) { setRange(null); return; }
   if (S.screen === "main" && !SM.open) {
     const mod = e.metaKey || e.ctrlKey;
@@ -1152,6 +1146,95 @@ async function removeClip(cid) {
   S.selClip = null; drawMain(); selectSamplesLane();
 }
 
+// ------------------------------------------------------------ top bar, status footer
+function updateStatus() {
+  if (!S.project || !S.project.out) return;
+  const o = S.project.out, bars = Math.ceil((o.duration - o.bar1) / ((60 / o.bpm) * 4) - 1e-6);
+  const n = Object.keys(S.lanes || {}).length;
+  const warp = o.mode === "fixed" ? `grid locked · ${o.warp_engine}${o.warp_style ? ` · ${o.warp_style}` : ""}` : "original feel";
+  $("#mStatus").textContent = `${n} lanes · ${fmtTime(o.duration)} · ${bars} bars · 44.1 kHz · ${warp}`;
+}
+function updateUndo() {
+  const i = S.edInfo || {};
+  $("#mUndo").disabled = !i.undo; $("#mRedo").disabled = !i.redo;
+}
+$("#mHome").onclick = () => { P.seek(0); S.main.view0 = 0; drawMain(); };
+$("#mUndo").onclick = () => doEdit("undo").catch((e) => flash(e.message));
+$("#mRedo").onclick = () => doEdit("redo").catch((e) => flash(e.message));
+
+// ------------------------------------------------------------ export
+const X = { what: "mix", lane: null, format: "wav24", sr: 44100, range: "all", normalize: false };
+const laneTitle = (n) => (n === "mix" ? "Full track" : n === "samples" ? "Samples" : isStep(n) ? (stepLane(n) || {}).name || "Steps" : n[0].toUpperCase() + n.slice(1));
+function exportRanges() {
+  const o = S.project.out, out = [["all", "Entire song", 0, o.duration]];
+  const add = (k, label, r) => r && r.t1 > r.t0 && out.push([k, `${label} · ${rangeText(r).split(" · ")[0]} from ${barPos(r.t0)}`, r.t0, r.t1]);
+  add("loop", "Loop", S.loopAll);
+  add("edit", "Edit selection", S.edSel);
+  add("sel", "Lane selection", S.range);
+  return out;
+}
+function openExport() {
+  const lanes = Object.keys(S.lanes);
+  if (!X.lane || !lanes.includes(X.lane)) X.lane = lanes[0];
+  const ranges = exportRanges();
+  if (!ranges.some((r) => r[0] === X.range)) X.range = "all";
+  const rg = ranges.find((r) => r[0] === X.range), secs = rg[3] - rg[2];
+  const o = S.project.out;
+  const stemsN = lanes.filter((n) => n !== "samples" || (S.clips || []).length).filter((n) => !isStep(n) || (stepLane(n) || { rows: [] }).rows.length).length;
+  const count = X.what === "stems" ? stemsN : 1;
+  const bytes = { wav24: 3, wav16: 2, aiff: 3, flac: 1.8 }[X.format];
+  const mb = (secs * X.sr * 2 * bytes * count) / 1e6;
+  const card = (k, icon, title, sub) => `<button class="xcard${X.what === k ? " on" : ""}" data-what="${k}"><i>${icon}</i><span><b>${title}</b><em>${sub}</em></span></button>`;
+  $("#xBody").innerHTML = `
+    <div class="xsong"><div class="xicon">⇪</div><div><b>${esc(S.project.name)}</b><span class="dim">${o.bpm} BPM · ${S.project.out.key || S.project.grid.key || ""} · ${Math.ceil((o.duration - o.bar1) / ((60 / o.bpm) * 4) - 1e-6)} bars · ${lanes.length} lanes</span></div></div>
+    <div class="xcards">
+      ${card("mix", "∿", "Stereo mix", "As you hear it, with mute and solo")}
+      ${card("stems", "☰", "All stems", `${stemsN} aligned files, same start and length`)}
+      ${card("lane", "▭", "One lane", `<select id="xLane">${lanes.map((n) => `<option value="${esc(n)}"${n === X.lane ? " selected" : ""}>${esc(laneTitle(n))}</option>`).join("")}</select>`)}
+    </div>
+    <div class="xrow"><span>Audio format</span><select id="xFmt">
+      <option value="wav24">WAV · 24-bit</option><option value="wav16">WAV · 16-bit</option><option value="aiff">AIFF · 24-bit</option><option value="flac">FLAC · 24-bit</option></select></div>
+    <div class="xrow"><span>Sample rate</span><select id="xSr"><option value="44100">44.1 kHz</option><option value="48000">48 kHz</option></select></div>
+    <div class="xrow"><span>Time range</span><select id="xRange">${ranges.map((r) => `<option value="${r[0]}"${r[0] === X.range ? " selected" : ""}>${esc(r[1])}</option>`).join("")}</select></div>
+    <label class="xrow"><span>Normalize peaks to −1 dB${X.what === "stems" ? ` <em class="dim">(same gain on every stem, so the balance stays)</em>` : ""}</span><input type="checkbox" id="xNorm"${X.normalize ? " checked" : ""}></label>
+    <div class="xfoot"><span class="mono dim">${fmtTime(secs)} · ${mb < 1 ? mb.toFixed(2) : mb.toFixed(1)} MB${count > 1 ? ` · ${count} files + zip` : ""}</span><div class="spacer"></div><button class="btn accent xgo" id="xGo">Export</button></div>
+    <div class="dim xnote">Saved to ~/Razormatic/exports/${esc(S.project.name)}/${X.what === "mix" ? " · lane gain, EQ, mute and solo are applied" : " · lane gain and EQ are applied, mute and solo aren't"}</div>`;
+  $("#xFmt").value = X.format; $("#xSr").value = X.sr;
+  $$("#xBody .xcard").forEach((c) => (c.onclick = (e) => { if (e.target.tagName === "SELECT" || e.target.tagName === "OPTION") return; X.what = c.dataset.what; openExport(); }));
+  $("#xLane").onchange = (e) => { X.lane = e.target.value; X.what = "lane"; openExport(); };
+  $("#xLane").onclick = (e) => e.stopPropagation();
+  $("#xFmt").onchange = (e) => { X.format = e.target.value; openExport(); };
+  $("#xSr").onchange = (e) => { X.sr = +e.target.value; openExport(); };
+  $("#xRange").onchange = (e) => { X.range = e.target.value; openExport(); };
+  $("#xNorm").onchange = (e) => { X.normalize = e.target.checked; };
+  $("#xGo").onclick = () => runExport(rg).catch(alertErr);
+  $("#exportDlg").classList.remove("hidden");
+}
+async function runExport(rg) {
+  const body = { what: X.what, lane: X.lane, format: X.format, sr: X.sr, normalize: X.normalize, lanes: S.lanes };
+  if (X.range !== "all") { body.range = [rg[2], rg[3]]; body.range_label = `${barPos(rg[2])}-${barPos(rg[3])}`; }
+  $("#exportDlg").classList.add("hidden");
+  const r = await api("POST", `/api/projects/${S.project.id}/export`, body);
+  let res;
+  try { res = await runJob(r.job, X.what === "stems" ? "Exporting stems" : "Exporting"); }
+  finally { $("#exportDlg").classList.remove("hidden"); }
+  const dl = res.zip || res.files[0], name = (p) => p.split("/").pop();
+  $("#xBody").innerHTML = `
+    <div class="xdone"><b>Exported ${res.files.length} file${res.files.length > 1 ? "s" : ""}</b>
+      <span class="mono dim">${fmtTime(res.seconds)} · ${res.sr / 1000} kHz · peak ${res.peak_db} dBFS</span>
+      ${res.clipped ? `<div class="xwarn">The mix goes over 0 dB, so it's clipped. Turn some lanes down, or tick Normalize.</div>` : ""}
+      <ul class="xfiles mono">${res.files.map((f) => `<li>${esc(name(f))}</li>`).join("")}</ul>
+      <span class="mono dim">${esc(res.folder)}</span></div>
+    <div class="xfoot"><button class="btn" id="xBack">← Export something else</button><div class="spacer"></div>
+      <button class="btn" id="xReveal">Show in Finder</button>
+      <a class="btn accent xgo" href="/api/exports/file?path=${encodeURIComponent(dl)}" download>Download ${res.zip ? "zip" : ""}</a></div>`;
+  $("#xBack").onclick = openExport;
+  $("#xReveal").onclick = () => api("POST", "/api/exports/reveal", { path: res.files[0] }).catch(alertErr);
+}
+$("#mExport").onclick = openExport;
+$("#xClose").onclick = () => $("#exportDlg").classList.add("hidden");
+$("#exportDlg").onclick = (e) => { if (e.target.id === "exportDlg") $("#exportDlg").classList.add("hidden"); };
+
 // ------------------------------------------------------------ edit mode (rekordbox style)
 // Select whole beats across every lane, then delete / cut / copy / paste / repeat them.
 // The audio on disk never changes: the server keeps an arrangement, with undo.
@@ -1169,6 +1252,35 @@ function setEditMode(on) {
   else { setRange(null); if (SM.open) closeSampler(); }
   drawMain();
   if (on) showEditPanel(); else if (S.sel) selectLane(S.sel);
+}
+// parts of the song that are copies: a stretch of the original that already played earlier
+function addedRanges() {
+  const segs = (S.project && S.project.out && S.project.out.arrangement) || [];
+  const seen = [], out = [];
+  let acc = 0;
+  for (const [src, len] of segs) {
+    for (const [a, b] of seen) {
+      const lo = Math.max(a, src), hi = Math.min(b, src + len);
+      if (hi - lo > 1e-3) out.push([acc + lo - src, acc + hi - src]);
+    }
+    seen.push([src, src + len]);
+    acc += len;
+  }
+  out.sort((x, y) => x[0] - y[0]);
+  const merged = [];
+  for (const r of out) { const m = merged[merged.length - 1]; if (m && r[0] <= m[1] + 1e-3) m[1] = Math.max(m[1], r[1]); else merged.push([...r]); }
+  return merged;
+}
+function drawAdded() {
+  let box = $("#addedBands");
+  const ranges = S.edit && S.screen === "main" ? addedRanges() : [];
+  if (!ranges.length) { if (box) box.remove(); return; }
+  if (!box) { box = document.createElement("div"); box.id = "addedBands"; $("#lanes").appendChild(box); }
+  const laneW = $("#lanes").clientWidth - 200, span = mainSpan(), h = lanesHeight();
+  box.innerHTML = ranges.map(([a, b]) => {
+    const l = Math.max(0, ((a - S.main.view0) / span) * laneW), r = Math.min(laneW, ((b - S.main.view0) / span) * laneW);
+    return r <= 0 || l >= laneW ? "" : `<div class="added" style="left:${200 + l}px;width:${r - l}px;height:${h}px"><span>added</span></div>`;
+  }).join("");
 }
 function drawEditSel() {
   let box = $("#editSel");
@@ -1248,7 +1360,7 @@ async function doEdit(op, extra = {}) {
   if (["copy", "cut", "delete", "repeat"].includes(op) && !r) return;
   const st = await api("POST", `/api/projects/${S.project.id}/edit`, { op, a: r && r.t0, b: r && r.t1, at, ...extra });
   S.edInfo = { undo: st.undo, redo: st.redo, clipboard: st.clipboard };
-  if (op === "copy") { flash(`Copied ${rangeText(r).split(" · ")[0]}`); return showEditPanel(); }
+  if (op === "copy") { flash(`Copied ${rangeText(r).split(" · ")[0]}`); updateUndo(); return showEditPanel(); }
   // the song changed: lanes, clips, steps and length all come back from the server
   S.project.out = st.out; S.clips = st.clips; S.steps = st.steps;
   P.dur = st.out.duration;
@@ -1263,7 +1375,7 @@ async function doEdit(op, extra = {}) {
   buildLanes(names); laneChanged(names[0]);
   if (P.fallback) { const a = $("#fallbackAudio"), t = a.currentTime, was = P.playing; a.src = `/api/projects/${S.project.id}/arranged.wav?v=${Date.now()}`; a.currentTime = Math.min(t, o.duration); if (was) a.play(); }
   S.main.view0 = Math.min(S.main.view0, Math.max(0, o.duration - mainSpan()));
-  drawMain(); showEditPanel();
+  drawMain(); showEditPanel(); updateStatus(); updateUndo();
   flash({ delete: "Deleted", cut: "Cut", paste: "Pasted", repeat: "Repeated", undo: "Undone", redo: "Redone" }[op]);
 }
 function flash(msg) {

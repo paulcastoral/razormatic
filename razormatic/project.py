@@ -15,6 +15,7 @@ from . import arrange, audio, stems as stems_mod
 from .analyze import analyze
 from . import sampler as smp
 from . import steps as steps_mod
+from . import export as export_mod
 from .warp import warp_to_grid
 
 HOME = Path.home() / "Razormatic"
@@ -505,42 +506,60 @@ class Project(SamplerMixin, StepsMixin, EditMixin):
             return {s: self.path("stems", f"{s}.wav") for s in out["stems"]}
         return {"mix": self.path("warped.wav")}
 
-    def render(self, lanes: dict, progress=lambda p, m: None) -> Path:
-        """Mix the lanes down with their gain / mute / solo settings."""
-        files = self.lane_files()
-        solo = [n for n, s in lanes.items() if s.get("solo")]
-        mix = None
-        for i, (name, f) in enumerate(files.items()):
-            st = lanes.get(name, {})
-            on = (name in solo) if solo else not st.get("mute")
-            progress(0.1 + 0.8 * i / len(files), f"Mixing {name}")
-            if not on:
-                continue
+    # ------------------------------------------------------------ mixing / export
+    def lane_names(self) -> list[str]:
+        return list(self.lane_files()) + list(self.extra_lanes())
+
+    def lane_label(self, name: str) -> str:
+        if name == "mix":
+            return "Full track"
+        if name == "samples":
+            return "Samples"
+        if name.startswith("steps:"):
+            try:
+                return self.step_lane(name[6:])["name"]
+            except StopIteration:
+                return "Steps"
+        return name.capitalize()
+
+    def processed_lane(self, name: str, st: dict, extra: dict | None = None) -> np.ndarray | None:
+        """One lane as heard: arranged, through its EQ and gain (mute / solo not applied)."""
+        if name in self.lane_files():
             d = self.lane_array(name)
-            if audio.eq_active(st):
-                d, _ = audio.eq3(d, st)
-            d = d * float(10 ** (st.get("gain_db", 0) / 20))
-            if mix is None:
-                mix = d
-            else:
-                n = max(len(mix), len(d))
-                mix = np.pad(mix, ((0, n - len(mix)), (0, 0))) + np.pad(d, ((0, n - len(d)), (0, 0)))
-        for name, lane in self.extra_lanes().items():
+        else:
+            d = (extra if extra is not None else self.extra_lanes()).get(name)
+            if d is None:
+                return None
+        if audio.eq_active(st):
+            d, _ = audio.eq3(d, st)
+        return d * float(10 ** (st.get("gain_db", 0) / 20))
+
+    def mixdown(self, lanes: dict, progress=lambda p, m: None) -> np.ndarray:
+        """All lanes as heard, with gain / EQ / mute / solo."""
+        n = int(round(self.meta["out"]["duration"] * audio.SR))
+        mix = np.zeros((n, 2), dtype=np.float32)
+        solo = [k for k, s in lanes.items() if s.get("solo")]
+        extra = self.extra_lanes()
+        names = list(self.lane_files()) + list(extra)
+        for i, name in enumerate(names):
             st = lanes.get(name, {})
             if not ((name in solo) if solo else not st.get("mute")):
                 continue
-            progress(0.92, f"Mixing {name}")
-            if audio.eq_active(st):
-                lane, _ = audio.eq3(lane, st)
-            lane = lane * float(10 ** (st.get("gain_db", 0) / 20))
-            if mix is None:
-                mix = lane
-            else:
-                n = max(len(mix), len(lane))
-                mix = np.pad(mix, ((0, n - len(mix)), (0, 0))) + np.pad(lane, ((0, n - len(lane)), (0, 0)))
-        if mix is None:
-            mix = np.zeros((audio.SR, 2), dtype=np.float32)
+            progress(0.1 + 0.8 * i / max(1, len(names)), f"Mixing {self.lane_label(name)}")
+            d = self.processed_lane(name, st, extra)
+            if d is not None:
+                m = min(n, len(d))
+                mix[:m] += d[:m]
+        return mix
+
+    def render(self, lanes: dict, progress=lambda p, m: None) -> Path:
+        """Mix the lanes down with their gain / mute / solo settings."""
+        mix = self.mixdown(lanes, progress)
         out = self.path("exports", f"{self.meta['name']} (Razor Rework).wav")
         audio.save(out, mix)
         progress(1.0, "Rendered")
         return out
+
+    def export(self, opts: dict, lanes: dict, progress=lambda p, m: None) -> dict:
+        """Export the mix, every lane as aligned stems, or one lane, to ~/Razormatic/exports/<song>/."""
+        return export_mod.export(self, opts, lanes, progress)

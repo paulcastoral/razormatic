@@ -106,22 +106,29 @@
 <!-- MAIN -->
 <section id="main" class="screen hidden">
   <div class="mbar">
-    <button id="mPlay" class="btn accent play" title="Play / pause (space)">▶</button>
-    <button id="mLoop" class="btn" title="Loop all lanes: the selection, or this many bars from the current bar (L)">⟳ Loop</button>
-    <select id="mLoopLen" title="Loop length when nothing is selected"><option value="1">1 bar</option><option value="2">2 bars</option><option value="4" selected>4 bars</option><option value="8">8 bars</option><option value="16">16 bars</option></select>
-    <div class="chip mono"><span class="dim">BPM</span> <b id="mBpm"></b></div>
-    <div class="chip mono"><span class="dim">KEY</span> <b id="mKey"></b></div>
-    <div class="chip mono"><span class="dot"></span><b id="mGridMode"></b></div>
-    <div class="chip mono"><span class="dim">POS</span> <b id="mPos">1.1</b></div>
-    <label class="dim">view <select id="mZoom"><option value="" hidden>custom</option><option value="8">8 bars</option><option value="16">16 bars</option><option value="32" selected>32 bars</option><option value="64">64 bars</option><option value="0">all</option></select></label>
-    <label class="check"><input type="checkbox" id="mClick"> click</label>
-    <label class="dim" title="Selections snap to this. Hold alt to ignore it.">Q <select id="mQuant"><option value="4">1 bar</option><option value="1" selected>1 beat</option><option value="0.5">1/8</option><option value="0.25">1/16</option><option value="0">off</option></select></label>
+    <div class="mtools">
+      <button id="mEdit" class="btn" title="Edit mode: select whole beats across every lane and cut / copy / paste / repeat them (E)">✂ Edit</button>
+      <button id="mSteps" class="btn" title="Add a drum step lane (starts with your sampler pads as rows)">+ Steps</button>
+      <button id="mSampler" class="btn">Sampler</button>
+    </div>
     <div class="spacer"></div>
-    <button id="mEdit" class="btn" title="Edit mode: select whole beats across every lane and cut / copy / paste / repeat them (E)">✂ Edit</button>
-    <button id="mSteps" class="btn" title="Add a drum step lane (starts with your sampler pads as rows)">+ Steps</button>
-    <button id="mSampler" class="btn">Sampler</button>
-    <button id="mRegrid" class="btn">Re-grid</button>
-    <button id="mRender" class="btn accent">Render mix</button>
+    <div class="transport">
+      <button id="mHome" class="tbtn" title="Back to the start">⏮</button>
+      <button id="mPlay" class="playbtn" title="Play / pause (space)">▶</button>
+      <button id="mLoop" class="btn tloop" title="Loop all lanes: the selection, or this many bars from the current bar (L)">⟳ Loop</button>
+      <select id="mLoopLen" title="Loop length when nothing is selected"><option value="1">1 bar</option><option value="2">2 bars</option><option value="4" selected>4 bars</option><option value="8">8 bars</option><option value="16">16 bars</option></select>
+    </div>
+    <div class="readout mono" title="Position (bar.beat) · time · tempo · key">
+      <span class="rpos"><b id="mPos">1.1</b><em id="mTime">0:00.00</em></span>
+      <span><b id="mBpm"></b><em>BPM</em></span>
+      <span><b id="mKey"></b><em>KEY</em></span>
+      <span><b>4/4</b></span>
+    </div>
+    <div class="spacer"></div>
+    <button id="mUndo" class="tbtn" title="Undo (⌘Z)" disabled>↶</button>
+    <button id="mRedo" class="tbtn" title="Redo (⇧⌘Z)" disabled>↷</button>
+    <button id="mRegrid" class="btn" title="Back to Grid check: tempo, bar 1, key and warp">Re-grid</button>
+    <button id="mExport" class="btn export" title="Export the mix, stems or one lane">⇪ Export</button>
   </div>
   <div class="ovrow">
     <div class="lanehead dim">OVERVIEW</div>
@@ -200,6 +207,13 @@
       </div>
     </div>
   </div>
+  <div class="mfoot">
+    <span id="mStatus" class="dim"></span>
+    <div class="spacer"></div>
+    <label class="check" title="Metronome click"><input type="checkbox" id="mClick"> click</label>
+    <label class="dim" title="Selections snap to this. Hold alt to ignore it.">Q <select id="mQuant"><option value="4">1 bar</option><option value="1" selected>1 beat</option><option value="0.5">1/8</option><option value="0.25">1/16</option><option value="0">off</option></select></label>
+    <label class="dim">view <select id="mZoom"><option value="" hidden>custom</option><option value="8">8 bars</option><option value="16">16 bars</option><option value="32" selected>32 bars</option><option value="64">64 bars</option><option value="0">all</option></select></label>
+  </div>
 </section>
 
 <!-- JOB OVERLAY -->
@@ -211,6 +225,12 @@
   </div>
 </div>
 <audio id="fallbackAudio" preload="auto"></audio>
+<div id="exportDlg" class="modal hidden">
+  <div class="mbox">
+    <div class="mhead"><b>Export</b><button class="mx" id="xClose" title="Close (Esc)">✕</button></div>
+    <div id="xBody"></div>
+  </div>
+</div>
 <script src="/static/app.js"></script>
 </body>
 </html>

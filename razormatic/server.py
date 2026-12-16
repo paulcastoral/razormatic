@@ -121,6 +121,39 @@ def render(pid: str, body: dict | None = None):
     return {"job": job(lambda progress: str(p.render(lanes, progress)))}
 
 
+@app.post("/api/projects/{pid}/export")
+def export(pid: str, body: dict):
+    p = get(pid)
+    lanes = body.get("lanes", {})
+    return {"job": job(lambda progress: p.export(body, lanes, progress))}
+
+
+def _in_exports(path: str) -> Path:
+    from .export import EXPORTS
+    f = Path(path).resolve()
+    if EXPORTS.resolve() not in f.parents or not f.exists():
+        raise HTTPException(404, "Not an export")
+    return f
+
+
+@app.get("/api/exports/file")
+def export_file(path: str):
+    f = _in_exports(path)
+    return FileResponse(f, filename=f.name, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/exports/reveal")
+def export_reveal(body: dict):
+    """Show the file in Finder (Mac only)."""
+    import subprocess
+    import sys
+    f = _in_exports(body["path"])
+    if sys.platform != "darwin":
+        raise HTTPException(400, "Reveal in Finder works on the Mac")
+    subprocess.Popen(["open", "-R", str(f)])
+    return {"ok": True}
+
+
 @app.get("/api/jobs/{jid}")
 def job_status(jid: str):
     if jid not in JOBS:

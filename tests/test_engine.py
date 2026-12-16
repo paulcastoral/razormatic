@@ -263,3 +263,31 @@ def test_sampler_preview_plays_through_the_engine():
     pl.preview_stop()
     pl._cb(out, 1024, None, None)
     assert np.all(out == 0)
+
+
+def test_warp_follows_tempo_not_wobbly_beats():
+    from razormatic.warp import warp_map, wobble
+    rng = np.random.default_rng(1)
+    p = 60 / 122.0
+    true = 0.5 + np.arange(160) * p                       # a steady programmed track
+    det = true + rng.normal(0, 0.006, len(true))          # detector jitter
+    det[37] += 0.03                                       # one beat snapped onto a flam
+    bpm_det = 60 / p
+    # the old way: every beat is a marker, so the speed jumps around
+    s, d, _ = warp_map(det, bpm_det, 122.0, det[0], 90, style="tight")
+    assert wobble(s, d) > 5
+    # auto sees a steady track and stretches it in one straight line
+    info = {}
+    s, d, b1 = warp_map(det, bpm_det, 122.0, det[0], 90, style="auto", info=info)
+    assert info["style"] == "straight" and wobble(s, d) < 0.01
+    m = np.interp(true, s, d)
+    err = m - (b1 + np.round((m - b1) / p) * p)
+    assert np.ptp(err[5:-5]) < 0.012                      # real beats still on the grid
+    # a track that really drifts gets a smooth curve, not a straight line
+    drifting = 0.5 + np.cumsum(np.full(160, p) * (1 + 0.02 * np.sin(np.arange(160) / 25)))
+    info = {}
+    s, d, b1 = warp_map(drifting + rng.normal(0, 0.004, 160), bpm_det, 122.0, drifting[0], 90, info=info)
+    assert info["style"] == "smooth" and wobble(s, d) < 6
+    m = np.interp(drifting, s, d)
+    err = m - (b1 + np.round((m - b1) / p) * p)
+    assert np.ptp(err[8:-8]) < 0.02

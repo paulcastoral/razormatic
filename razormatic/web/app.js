@@ -303,7 +303,12 @@ function renderKeys() {
   $("#gKeys").innerHTML = keys.map((k, i) => `<button data-k="${k.camelot}" class="${g.key === k.camelot ? "on" : ""}"><b class="mono">${k.camelot}</b><span>${esc(k.name)}</span><span class="bar"><i style="width:${Math.round(k.confidence * 100)}%"></i></span><span class="mono">${Math.round(k.confidence * 100)}%</span></button>`).join("") || `<span class="dim">No key found</span>`;
   $$("#gKeys button").forEach((b) => (b.onclick = () => setGrid({ key: b.dataset.k })));
 }
-function renderMode() { $$(".opt").forEach((b) => b.classList.toggle("on", b.dataset.mode === S.project.grid.mode)); }
+function renderMode() {
+  $$(".opt").forEach((b) => b.classList.toggle("on", b.dataset.mode === S.project.grid.mode));
+  $$("#gWarp button").forEach((b) => b.classList.toggle("on", b.dataset.warp === (S.project.grid.warp || "auto")));
+  $("#gWarp").classList.toggle("off", S.project.grid.mode !== "fixed");
+}
+$$("#gWarp button").forEach((b) => (b.onclick = () => { setGrid({ warp: b.dataset.warp }); renderMode(); }));
 $$(".opt").forEach((b) => (b.onclick = () => setGrid({ mode: b.dataset.mode })));
 
 function drawGrid() {
@@ -514,7 +519,8 @@ function drawClipLane(canvas, wave, t0, t1, o, color, name, off) {
 async function showMain() {
   setScreen("main"); steps(4);
   const p = S.project, o = p.out;
-  $("#topInfo").textContent = `${p.name} · ${o.mode === "fixed" ? `warped with ${o.warp_engine}` : "original timing"}`;
+  $("#topInfo").textContent = `${p.name} · ${o.mode === "fixed" ? `warped with ${o.warp_engine}${o.warp_style ? ` · ${o.warp_style}` : ""}` : "original timing"}`;
+  $("#topInfo").title = o.warp_style ? `Warp: ${o.warp_style}. Biggest speed change between warp markers: ${o.warp_wobble}%` : "";
   $("#mBpm").textContent = Number(o.bpm).toFixed(2);
   $("#mKey").textContent = o.key || "—";
   $("#mGridMode").textContent = o.mode === "fixed" ? "GRID LOCKED" : "ORIGINAL FEEL";

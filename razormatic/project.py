@@ -471,14 +471,16 @@ class Project(SamplerMixin, StepsMixin, EditMixin):
         data = audio.load(self.playback_source())
         if g.get("mode", "fixed") == "fixed":
             progress(0.05, "Warping to a fixed grid")
-            r = warp_to_grid(data, a["beats"], a["bpm_detected"], g["bpm"], g["bar1"])
+            r = warp_to_grid(data, a["beats"], a["bpm_detected"], g["bpm"], g["bar1"], style=g.get("warp", "auto"))
             warped, bar1, engine = r.audio, r.bar1, r.engine
+            warp_info = {"warp_style": r.style, "warp_wobble": r.wobble}
         else:
             warped, bar1, engine = data, g["bar1"], "none (keep the feel)"
+            warp_info = {}
         audio.save(self.path("warped.wav"), warped)
         self.meta["out"] = {"bpm": g["bpm"], "bar1": round(bar1, 4), "key": g.get("key"), "warp_engine": engine,
                             "duration": len(warped) / audio.SR, "src_duration": len(warped) / audio.SR,
-                            "mode": g.get("mode", "fixed"), "stems": []}
+                            "mode": g.get("mode", "fixed"), "stems": [], **warp_info}
         for k in ("history", "redo", "clipboard"):   # a new warp starts a fresh arrangement
             self.meta.pop(k, None)
         (self.path("wave_mix.json")).write_text(json.dumps(audio.rgb_waveform(warped)))

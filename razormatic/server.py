@@ -98,7 +98,7 @@ def reanalyze(pid: str):
 def set_grid(pid: str, body: dict):
     p = get(pid)
     g = p.meta.setdefault("grid", {})
-    for k in ("bpm", "bar1", "key", "mode"):
+    for k in ("bpm", "bar1", "key", "mode", "warp"):
         if k in body:
             g[k] = body[k]
     p.save()

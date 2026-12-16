@@ -234,3 +234,8 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 .dbody .row{display:flex;align-items:center;gap:6px}
 #flash{position:fixed;left:50%;bottom:180px;transform:translateX(-50%);padding:8px 16px;border-radius:8px;background:#16263f;border:1px solid #3b82f6;color:#cfe0f5;font-weight:600;opacity:0;transition:opacity .2s;pointer-events:none;z-index:20}
 #flash.on{opacity:1}
+.wstyle{display:flex;align-items:center;gap:3px;margin:2px 0 4px}
+.wstyle .lbl{margin-right:6px}
+.wstyle button{flex:1;height:26px;border-radius:6px;border:1px solid var(--line2);background:var(--panel2);cursor:pointer;font-size:11px}
+.wstyle button.on{border-color:var(--accent);background:#2a1d14;color:#ffd2b5}
+.wstyle.off{opacity:.35;pointer-events:none}

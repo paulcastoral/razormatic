@@ -444,7 +444,11 @@ $("#gGo").onclick = async () => {
 };
 
 // ------------------------------------------------------------ main screen
-const LANE_COLORS = { drums: "#ffb35c", bass: "#6fe0ff", vocals: "#ff8fc8", other: "#7cf0b0", mix: "#c9ccd2", samples: "#c4a2ff" };
+const LANE_COLORS = { drums: "#ffb35c", bass: "#6fe0ff", vocals: "#ff8fc8", other: "#7cf0b0", mix: "#c9ccd2", samples: "#c4a2ff", steps: "#ffd84a" };
+const isStep = (n) => n.startsWith("steps:");
+const stepLane = (n) => (S.steps || []).find((l) => `steps:${l.id}` === n);
+const laneColor = (n) => LANE_COLORS[isStep(n) ? "steps" : n] || "#888";
+const laneDefaults = () => ({ gain_db: 0, mute: false, solo: false, eq_low: 0, eq_mid: 0, eq_high: 0 });
 
 // Ableton-style clip: lane colour body, name strip, dark mono waveform, quiet bar lines
 function drawClipLane(canvas, wave, t0, t1, o, color, name, off) {
@@ -496,11 +500,12 @@ async function showMain() {
   $("#mKey").textContent = o.key || "—";
   $("#mGridMode").textContent = o.mode === "fixed" ? "GRID LOCKED" : "ORIGINAL FEEL";
   S.waves.mix = await api("GET", `/api/projects/${p.id}/file/wave_mix.json`);
-  const names = (o.stems && o.stems.length ? o.stems : ["mix"]).concat(["samples"]);
+  S.steps = await api("GET", `/api/projects/${p.id}/steps`);
+  const names = (o.stems && o.stems.length ? o.stems : ["mix"]).concat(["samples"], S.steps.map((l) => `steps:${l.id}`));
   S.lanes = {};
   for (const n of names) {
-    S.lanes[n] = { gain_db: 0, mute: false, solo: false, eq_low: 0, eq_mid: 0, eq_high: 0 };
-    if (n !== "mix" && n !== "samples") S.waves[n] = await api("GET", `/api/projects/${p.id}/file/stems/wave_${n}.json`);
+    S.lanes[n] = laneDefaults();
+    if (n !== "mix" && n !== "samples" && !isStep(n)) S.waves[n] = await api("GET", `/api/projects/${p.id}/file/stems/wave_${n}.json`);
   }
   S.clips = await api("GET", `/api/projects/${p.id}/clips`);
   S.selClip = null;
@@ -520,13 +525,14 @@ function buildLanes(names) {
   for (const n of names) {
     const el = document.createElement("div");
     el.className = "lane"; el.dataset.lane = n;
-    el.innerHTML = `<div class="head"><div class="nm"><span class="sw" style="background:${LANE_COLORS[n] || "#888"}"></span>${n === "mix" ? "Full track" : n[0].toUpperCase() + n.slice(1)}<span class="dim" style="font-weight:400;font-size:10px">${n === "mix" ? "" : n === "samples" ? "SAMPLER" : "STEM"}</span></div>
+    const st = S.lanes[n], sl = stepLane(n);
+    const title = n === "mix" ? "Full track" : sl ? esc(sl.name) : n[0].toUpperCase() + n.slice(1);
+    el.innerHTML = `<div class="head"><div class="nm"><span class="sw" style="background:${laneColor(n)}"></span><span class="lt">${title}</span><span class="dim" style="font-weight:400;font-size:10px">${n === "mix" ? "" : n === "samples" ? "SAMPLER" : sl ? "STEPS" : "STEM"}</span></div>
       <button class="fold" title="Minimize / expand this lane (click LANES to do all)">▾</button>
-      <div class="ctl"><button class="ms mute">M</button><button class="ms solo">S</button><input class="vol" type="range" min="-24" max="6" step="0.5" value="0" title="gain dB · double-click resets"><span class="mono dim gv">0 dB</span></div>
-      <div class="eq">${["low", "mid", "high"].map((b) => `<label title="${b} · double-click resets · all the way down kills it"><span>${b === "low" ? "LO" : b === "mid" ? "MID" : "HI"}</span><input type="range" min="-24" max="6" step="0.5" value="0" data-eq="eq_${b}"><em class="mono">0</em></label>`).join("")}</div></div>
+      <div class="ctl"><button class="ms mute">M</button><button class="ms solo">S</button><input class="vol" type="range" min="-24" max="6" step="0.5" value="${st.gain_db}" title="gain dB · double-click resets"><span class="mono dim gv">0 dB</span></div>
+      <div class="eq">${["low", "mid", "high"].map((b) => `<label title="${b} · double-click resets · all the way down kills it"><span>${b === "low" ? "LO" : b === "mid" ? "MID" : "HI"}</span><input type="range" min="-24" max="6" step="0.5" value="${st[`eq_${b}`] || 0}" data-eq="eq_${b}"><em class="mono">0</em></label>`).join("")}</div></div>
       <div class="canvaswrap"></div>`;
     box.appendChild(el);
-    const st = S.lanes[n];
     if (S.folded && S.folded[n]) el.classList.add("folded");
     el.querySelector(".fold").onclick = (e) => { e.stopPropagation(); foldLane(n, !el.classList.contains("folded")); };
     el.querySelector(".head").onclick = (e) => { if (e.target.closest("button,input")) return; selectLane(n); };
@@ -541,6 +547,7 @@ function buildLanes(names) {
       inp.ondblclick = () => { inp.value = 0; st[k] = 0; laneChanged(n); };
     });
     if (n === "samples") attachClipLane(el.querySelector(".canvaswrap"));
+    else if (sl) attachStepLane(el.querySelector(".canvaswrap"), n);
     else attachRangeSelect(el.querySelector(".canvaswrap"), n);
   }
   const head = document.createElement("div"); head.className = "playhead"; head.id = "mHead"; box.appendChild(head);
@@ -615,6 +622,7 @@ function drawMain() {
     const wrap = $(`.lane[data-lane="${n}"] .canvaswrap`), st = S.lanes[n];
     const off = solo ? !st.solo : st.mute;
     if (n === "samples") { drawSamplesLane(layer(wrap, "w"), t0, t1, o, off); continue; }
+    if (isStep(n)) { drawStepLane(layer(wrap, "w"), t0, t1, o, off, stepLane(n)); continue; }
     const label = n === "mix" ? `${S.project.name} (warped)` : `${S.project.name} · ${n}`;
     drawClipLane(layer(wrap, "w"), S.waves[n] || S.waves.mix, t0, t1, o, LANE_COLORS[n] || "#c9ccd2", label, off);
   }
@@ -705,6 +713,8 @@ $("#mRender").onclick = async () => {
 function selectLane(n) {
   S.sel = n;
   closeSampler();
+  if (isStep(n)) return selectStepLane(n);
+  setDetailBig(false);
   if (n === "samples") return selectSamplesLane();
   $$(".lane").forEach((l) => l.classList.toggle("sel", l.dataset.lane === n));
   const st = S.lanes[n], o = S.project.out, r = S.range && S.range.lane === n ? S.range : null;
@@ -892,6 +902,7 @@ function tick() {
     $("#mOvHead").style.left = `${(t / o.duration) * 100}%`;
     const per = 60 / o.bpm, beat = Math.floor((t - o.bar1) / per);
     $("#mPos").textContent = `${Math.floor(beat / 4) + 1}.${((beat % 4) + 4) % 4 + 1}`;
+    stepPlayhead(t);
   }
   if (P.fallback && P.playing && $("#fallbackAudio").paused) { P.playing = false; updatePlayButtons(); }
   if (P.fallback && P.loopR && P.playing) {
@@ -1031,15 +1042,18 @@ function attachClipLane(wrap) {
     e.preventDefault(); e.stopPropagation();
     const rect = wrap.getBoundingClientRect(), span = mainSpan();
     const t = snapT(S.main.view0 + ((e.clientX - rect.left) / rect.width) * span, e.altKey);
-    if (sid.startsWith("sel:")) {
-      const [, src, a, b] = sid.split(":");
-      const d = await api("POST", `/api/projects/${S.project.id}/samples/${src}/extract`, { a: +a, b: +b });
-      S.clipPeaks[d.sample.id] = { peak: d.rendered_peak, secs: d.rendered_seconds, name: d.sample.name };
-      if (SM.open) { SM.list.unshift(d.sample); renderSampler(); }
-      sid = d.sample.id;
-    }
+    sid = await resolveDropSid(sid);
     await placeClip(sid, t, 1);
   });
+}
+// a dragged sample id, or "sel:<sid>:<a>:<b>" for a sampler selection (cut into a new sample first)
+async function resolveDropSid(sid) {
+  if (!sid.startsWith("sel:")) return sid;
+  const [, src, a, b] = sid.split(":");
+  const d = await api("POST", `/api/projects/${S.project.id}/samples/${src}/extract`, { a: +a, b: +b });
+  S.clipPeaks[d.sample.id] = { peak: d.rendered_peak, secs: d.rendered_seconds, name: d.sample.name };
+  if (SM.open) { SM.list.unshift(d.sample); renderSampler(); }
+  return d.sample.id;
 }
 async function placeClip(sid, at, repeats) {
   S.clips = await api("POST", `/api/projects/${S.project.id}/clips`, { sid, at: Math.max(0, at), repeats });
@@ -1061,7 +1075,7 @@ function selectSamplesLane() {
 function selectClip(cid) {
   const c = S.clips.find((x) => x.id === cid);
   if (!c) return selectSamplesLane();
-  closeSampler();
+  closeSampler(); setDetailBig(false);
   S.sel = "samples"; S.selClip = cid;
   $$(".lane").forEach((l) => l.classList.toggle("sel", l.dataset.lane === "samples"));
   const info = S.clipPeaks[c.sid] || { secs: 0, name: "?" }, per = 60 / S.project.out.bpm;
@@ -1088,6 +1102,296 @@ async function removeClip(cid) {
   S.clips = await api("DELETE", `/api/projects/${S.project.id}/clips/${cid}`);
   S.selClip = null; drawMain(); selectSamplesLane();
 }
+
+// ------------------------------------------------------------ drum step lanes
+// A 16th-note pattern of samples (1, 2 or 4 bars) repeated over a stretch of bars.
+// The lane shows the stretch and its hits; the step editor opens in the bottom panel.
+const STEPS = 16;
+S.steps = [];
+const stepGeo = () => { const o = S.project.out, per = 60 / o.bpm; return { o, six: per / 4, bar: per * 4 }; };
+function stepHits(lane) {   // per row: [[t, vel], ...]   (same maths as steps.py)
+  const { o, six, bar } = stepGeo();
+  return lane.rows.map((r) => {
+    const hits = [];
+    if (r.mute) return hits;
+    for (let b = lane.start; b < lane.end; b++) {
+      const pb = (b - lane.start) % lane.bars;
+      for (let s = 0; s < STEPS; s++) {
+        const v = r.steps[pb * STEPS + s];
+        if (v > 0) hits.push([o.bar1 + b * bar + s * six + (s % 2 ? lane.swing * six : 0), v]);
+      }
+    }
+    return hits;
+  });
+}
+function drawStepLane(canvas, t0, t1, o, off, lane) {
+  const { ctx, w, h } = fit(canvas);
+  if (!lane) return;
+  const strip = 16, px = (t) => ((t - t0) / (t1 - t0)) * w, { six, bar } = stepGeo();
+  ctx.fillStyle = "#26282d"; ctx.fillRect(0, 0, w, h);
+  const bars = (t1 - t0) / bar, every = bars > 64 ? 8 : bars > 24 ? 4 : 1;
+  for (let b = Math.floor((t0 - o.bar1) / bar); b <= Math.ceil((t1 - o.bar1) / bar); b++) {
+    if (b % every) continue;
+    ctx.fillStyle = "rgba(255,255,255,.06)"; ctx.fillRect(Math.round(px(o.bar1 + b * bar)), 0, 1, h);
+  }
+  const color = off ? "#5b5e64" : LANE_COLORS.steps;
+  // one block per pattern repeat, like looped clips in Ableton
+  for (let b = lane.start; b < lane.end; b += lane.bars) {
+    const x0 = px(o.bar1 + b * bar), x1 = px(Math.min(o.duration, o.bar1 + Math.min(lane.end, b + lane.bars) * bar));
+    if (x1 < 0 || x0 > w) continue;
+    ctx.globalAlpha = b === lane.start ? 1 : 0.82;
+    ctx.fillStyle = color; ctx.fillRect(x0, 0, x1 - x0, h);
+    ctx.fillStyle = "rgba(0,0,0,.18)"; ctx.fillRect(x0, 0, x1 - x0, strip);
+    ctx.fillStyle = "rgba(0,0,0,.35)"; ctx.fillRect(x0, 0, 1, h);
+    ctx.globalAlpha = 1;
+    if (x1 - x0 > 30) {
+      ctx.save(); ctx.beginPath(); ctx.rect(x0, 0, x1 - x0, strip); ctx.clip();
+      ctx.fillStyle = "rgba(17,18,20,.9)"; ctx.font = "600 11px Inter, -apple-system, sans-serif";
+      ctx.fillText(b === lane.start ? lane.name : "↻", x0 + 5, 12); ctx.restore();
+    }
+  }
+  const rows = lane.rows.length;
+  if (!rows) {
+    const x = Math.max(6, px(o.bar1 + lane.start * bar) + 6);
+    ctx.fillStyle = "rgba(17,18,20,.8)"; ctx.font = "12px Inter, -apple-system, sans-serif";
+    ctx.fillText("Click to edit steps · drag samples here to add rows", x, Math.min(h - 6, strip + 18));
+    return;
+  }
+  const top = strip + 3, rh = Math.max(1.5, (h - top - 3) / rows), hw = Math.max(2, (six / (t1 - t0)) * w * 0.7);
+  stepHits(lane).forEach((hits, ri) => {
+    const y = top + ri * rh;
+    for (const [t, v] of hits) {
+      const x = px(t);
+      if (x < -hw || x > w) continue;
+      ctx.fillStyle = `rgba(17,18,20,${0.35 + 0.6 * v})`;
+      ctx.fillRect(x, y, hw, Math.max(1, rh - 1));
+    }
+  });
+}
+// Edits go to the server one at a time, in order, and only the newest answer is applied,
+// so quick clicks never land out of order.
+async function saveStepLane(lane, patch, now) {
+  Object.assign(lane, patch);
+  drawMain();
+  clearTimeout(lane._t);
+  lane._pending = Object.assign(lane._pending || {}, patch);
+  const go = () => {
+    const body = lane._pending; lane._pending = null;
+    if (!body) return lane._q;
+    const seq = (lane._seq = (lane._seq || 0) + 1);
+    lane._q = (lane._q || Promise.resolve()).catch(() => {}).then(async () => {
+      const fresh = await api("PATCH", `/api/projects/${S.project.id}/steps/${lane.id}`, body);
+      if (seq === lane._seq && !lane._pending) { const { _t, _q, _seq, _pending, ...keep } = fresh; Object.assign(lane, keep); drawMain(); }
+      return fresh;
+    });
+    return lane._q;
+  };
+  if (now) return go();
+  lane._t = setTimeout(() => go().catch(alertErr), 120);
+}
+function attachStepLane(wrap, n) {
+  const edgeAt = (lane, x, rect) => {
+    const { o, bar } = stepGeo(), span = mainSpan();
+    const xs = (b) => rect.left + ((Math.min(o.duration, o.bar1 + b * bar) - S.main.view0) / span) * rect.width;
+    if (Math.abs(x - xs(lane.start)) < 6) return "start";
+    if (Math.abs(x - xs(lane.end)) < 6) return "end";
+    return x > xs(lane.start) && x < xs(lane.end) ? "body" : null;
+  };
+  wrap.addEventListener("mousemove", (e) => {
+    const lane = stepLane(n); if (!lane) return;
+    const k = edgeAt(lane, e.clientX, wrap.getBoundingClientRect());
+    wrap.style.cursor = k === "start" || k === "end" ? "ew-resize" : k === "body" ? "grab" : "";
+  });
+  wrap.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    const lane = stepLane(n); if (!lane) return;
+    const rect = wrap.getBoundingClientRect(), span = mainSpan(), { o, bar } = stepGeo();
+    const kind = edgeAt(lane, e.clientX, rect), x0 = e.clientX, s0 = lane.start, e0 = lane.end;
+    const total = Math.max(1, Math.ceil((o.duration - o.bar1) / bar - 1e-6));
+    let moved = false;
+    const move = (ev) => {
+      if (!kind || (!moved && Math.abs(ev.clientX - x0) < 3)) return;
+      moved = true;
+      const db = Math.round((((ev.clientX - x0) / rect.width) * span) / bar);
+      if (kind === "start") lane.start = Math.max(0, Math.min(e0 - 1, s0 + db));
+      else if (kind === "end") lane.end = Math.max(s0 + 1, Math.min(total, e0 + db));
+      else { const d = Math.max(-s0, Math.min(total - e0, db)); lane.start = s0 + d; lane.end = e0 + d; }
+      drawMain();
+    };
+    const up = async () => {
+      window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up);
+      if (moved) { await saveStepLane(lane, { start: lane.start, end: lane.end }, true); if (S.sel === n) renderStepRange(lane); }
+      else { P.seek(S.main.view0 + ((e.clientX - rect.left) / rect.width) * span); if (S.sel !== n) selectLane(n); }
+    };
+    window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
+  });
+  wrap.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("text/x-sid")) { e.preventDefault(); wrap.classList.add("dropping"); } });
+  wrap.addEventListener("dragleave", () => wrap.classList.remove("dropping"));
+  wrap.addEventListener("drop", async (e) => {
+    const raw = e.dataTransfer.getData("text/x-sid");
+    wrap.classList.remove("dropping");
+    if (!raw) return;
+    e.preventDefault();
+    try { await addStepRows(stepLane(n), [await resolveDropSid(raw)]); } catch (err) { alertErr(err); }
+  });
+}
+function setDetailBig(on) {
+  const d = $("#detail"), was = d.classList.contains("big");
+  d.classList.toggle("big", on); $("#dBody").classList.toggle("stepsed", on && !SM.open);
+  if (was !== on) requestAnimationFrame(drawMain);
+}
+async function newStepLane() {
+  const r = await api("GET", `/api/projects/${S.project.id}/samples`);
+  // start with the sampler's pads as rows (a kit you sliced), if there are any
+  const rows = r.pads.filter(Boolean).slice(0, 8).map(padRow);
+  const lane = await api("POST", `/api/projects/${S.project.id}/steps`, rows.length ? { rows } : {});
+  S.steps.push(lane);
+  const n = `steps:${lane.id}`;
+  S.lanes[n] = laneDefaults();
+  buildLanes(Object.keys(S.lanes)); laneChanged(n);
+  selectLane(n);
+  requestAnimationFrame(() => $("#lanes").scrollTop = $("#lanes").scrollHeight);
+}
+const padRow = (p) => ({ sid: p.sid, params: p.params, name: p.name, steps: [] });
+const rowKey = (r) => `${r.sid}|${r.params ? JSON.stringify([r.params.start, r.params.end]) : ""}`;
+async function addStepRows(lane, items) {   // items: sample ids, or rows (from pads)
+  if (!lane) return;
+  const add = items.map((x) => (typeof x === "string" ? { sid: x, steps: [] } : x)).filter((x) => !lane.rows.some((r) => rowKey(r) === rowKey(x)));
+  const rows = lane.rows.concat(add);
+  await saveStepLane(lane, { rows }, true);
+  if (S.sel === `steps:${lane.id}`) selectStepLane(S.sel);
+}
+const SE = { n: null, cells: [], col: -1, list: [], audio: new Audio() };
+async function selectStepLane(n) {
+  const lane = stepLane(n); if (!lane) return;
+  $$(".lane").forEach((l) => l.classList.toggle("sel", l.dataset.lane === n));
+  setDetailBig(true);
+  if (SE.n !== n || !SE.list.length) {
+    try { SE.list = (await api("GET", `/api/projects/${S.project.id}/samples`)).samples; } catch (e) { SE.list = []; }
+  }
+  SE.n = n; SE.col = -1;
+  $("#dTitle").textContent = `STEPS · ${lane.name.toUpperCase()}`;
+  $("#dSub").textContent = "click steps on / off · drag to paint · shift-click sets velocity · drag the lane's ends to change where it plays";
+  // names without the song name in front, so "drums 2.1 03" fits
+  const short = (nm) => { const pre = S.project.name + " "; return nm && nm.startsWith(pre) ? nm.slice(pre.length) : nm; };
+  const opts = (sel) => SE.list.map((x) => `<option value="${x.id}"${x.id === sel ? " selected" : ""}>${esc(short(x.name))}</option>`).join("");
+  const N = lane.bars * STEPS;
+  const cells = (r, ri) => Array.from({ length: N }, (_, i) => {
+    const v = r.steps[i] || 0;
+    return `<div class="cell${i % 4 === 0 ? " beat" : ""}${Math.floor(i / 16) % 2 ? " odd" : ""}${v ? " on" : ""}" data-r="${ri}" data-i="${i}"><i style="height:${Math.round(v * 100)}%"></i></div>`;
+  }).join("");
+  $("#dBody").innerHTML = `
+    <div class="sehead">
+      <input id="seName" class="sname" type="text" spellcheck="false" value="${esc(lane.name)}">
+      <span class="k">PATTERN</span><div class="seg">${[1, 2, 4].map((b) => `<button class="btn sq${lane.bars === b ? " on" : ""}" data-bars="${b}">${b}</button>`).join("")}</div><span class="dim">bar${lane.bars > 1 ? "s" : ""}</span>
+      <span class="k">SWING</span><label class="slider" style="width:130px"><input type="range" id="seSwing" min="0" max="0.75" step="0.01" value="${lane.swing}"><em>${Math.round(lane.swing * 100)}%</em></label>
+      <span class="k">PLAYS</span><span id="seRange" class="mono"></span>
+      <button class="btn" id="seFromHere" title="Start at the bar the playhead is in">From playhead</button>
+      <button class="btn" id="seWhole">Whole track</button>
+      <div class="spacer"></div>
+      <select id="seAdd"><option value="">+ Row…</option>${opts("")}</select>
+      <button class="btn" id="sePads" title="Add a row for each sampler pad">Rows from pads</button>
+      <button class="btn" id="seClear">Clear</button>
+      <button class="btn" id="seDel">Delete lane</button>
+    </div>
+    <div class="segrid" id="seGrid">${lane.rows.length ? lane.rows.map((r, ri) => `
+      <div class="srow${r.mute ? " muted" : ""}" data-r="${ri}">
+        <div class="shd">
+          <button class="aud" title="Hear it">▶</button>
+          <select class="ssid">${r.params ? `<option value="" selected>${esc(short(r.name) || "pad slice")}</option>` : ""}${opts(r.params ? "" : r.sid)}</select>
+          <button class="ms rmute${r.mute ? " on" : ""}" title="Mute this row">M</button>
+          <button class="ms rchoke${r.choke ? " on" : ""}" title="Choke: a hit stops when the next one lands (hats, kicks). Off lets them ring over each other.">C</button>
+          <input class="rgain" type="range" min="-24" max="6" step="0.5" value="${r.gain_db}" title="row gain ${r.gain_db} dB · double-click resets">
+          <button class="rdel" title="Remove row">✕</button>
+        </div>
+        <div class="cells" style="grid-template-columns:repeat(${N},1fr)">${cells(r, ri)}</div>
+      </div>`).join("") : `<div class="dim seempty">No rows yet. Add one with <b>+ Row</b>, use <b>Rows from pads</b> after slicing a kit in the Sampler, or drag a sample from the Sampler's list onto this lane.</div>`}
+    </div>`;
+  SE.cells = $$("#seGrid .cell");
+  renderStepRange(lane);
+  const save = (patch, now) => saveStepLane(lane, patch, now);
+  const redo = async (patch) => { await save(patch, true); selectStepLane(n); };
+  $("#seName").onchange = async (e) => {
+    await save({ name: e.target.value }, true);
+    $(`.lane[data-lane="${n}"] .lt`).textContent = lane.name;
+    $("#dTitle").textContent = `STEPS · ${lane.name.toUpperCase()}`;
+  };
+  $$("[data-bars]").forEach((b) => (b.onclick = () => redo({ bars: +b.dataset.bars })));
+  $("#seSwing").oninput = (e) => { e.target.nextElementSibling.textContent = `${Math.round(e.target.value * 100)}%`; save({ swing: +e.target.value }); };
+  $("#seFromHere").onclick = () => {
+    const { o, bar } = stepGeo(), b = Math.max(0, Math.floor((P.now() - o.bar1) / bar + 1e-6)), len = lane.end - lane.start;
+    const total = Math.max(1, Math.ceil((o.duration - o.bar1) / bar - 1e-6));
+    redo({ start: Math.min(b, total - 1), end: Math.min(total, b + Math.max(len, lane.bars)) });
+  };
+  $("#seWhole").onclick = () => redo({ start: 0, end: 100000 });
+  $("#seAdd").onchange = (e) => e.target.value && addStepRows(lane, [e.target.value]);
+  $("#sePads").onclick = async () => {
+    const r = await api("GET", `/api/projects/${S.project.id}/samples`);
+    const pads = r.pads.filter(Boolean).map(padRow);
+    if (!pads.length) return alert("No pads yet. In the Sampler, slice a sample (Transients, 1/4 …) or assign samples to pads first.");
+    addStepRows(lane, pads);
+  };
+  $("#seClear").onclick = () => redo({ rows: lane.rows.map((r) => ({ ...r, steps: [] })) });
+  $("#seDel").onclick = async () => {
+    if (!confirm(`Delete the step lane "${lane.name}"?`)) return;
+    S.steps = await api("DELETE", `/api/projects/${S.project.id}/steps/${lane.id}`);
+    delete S.lanes[n];
+    buildLanes(Object.keys(S.lanes)); laneChanged(Object.keys(S.lanes)[0]);
+    selectLane(Object.keys(S.lanes)[0]);
+  };
+  // per row
+  $$("#seGrid .srow").forEach((row) => {
+    const ri = +row.dataset.r, r = lane.rows[ri];
+    const rows = () => lane.rows.map((x, i) => (i === ri ? { ...x } : x));
+    row.querySelector(".aud").onclick = () => {
+      SE.audio.src = `/api/projects/${S.project.id}/steps/${lane.id}/rows/${ri}/audio?v=${Date.now()}`;
+      SE.audio.play().catch(() => {});
+    };
+    row.querySelector(".ssid").onchange = (e) => { if (!e.target.value) return; r.sid = e.target.value; delete r.params; delete r.name; save({ rows: rows() }); };
+    row.querySelector(".rmute").onclick = (e) => { r.mute = !r.mute; e.target.classList.toggle("on", r.mute); row.classList.toggle("muted", r.mute); save({ rows: rows() }); };
+    row.querySelector(".rchoke").onclick = (e) => { r.choke = !r.choke; e.target.classList.toggle("on", r.choke); save({ rows: rows() }); };
+    const g = row.querySelector(".rgain");
+    g.oninput = () => { r.gain_db = +g.value; g.title = `row gain ${r.gain_db} dB · double-click resets`; save({ rows: rows() }); };
+    g.ondblclick = () => { g.value = 0; g.oninput(); };
+    row.querySelector(".rdel").onclick = () => redo({ rows: lane.rows.filter((_, i) => i !== ri) });
+  });
+  // steps: click toggles, drag paints the same value, shift-click steps the velocity down
+  const setCell = (el, v) => {
+    const r = lane.rows[+el.dataset.r], i = +el.dataset.i;
+    r.steps[i] = v; el.classList.toggle("on", v > 0); el.firstChild.style.height = `${Math.round(v * 100)}%`;
+  };
+  $("#seGrid").onmousedown = (e) => {
+    const el = e.target.closest(".cell"); if (!el || e.button !== 0) return;
+    e.preventDefault();
+    const r = lane.rows[+el.dataset.r], cur = r.steps[+el.dataset.i] || 0;
+    const paint = e.shiftKey ? (cur >= 0.95 ? 0.66 : cur >= 0.6 ? 0.33 : 1) : cur > 0 ? 0 : 1;
+    setCell(el, paint);
+    const over = (ev) => { const c = ev.target.closest && ev.target.closest(".cell"); if (c && !e.shiftKey) setCell(c, paint); };
+    const up = () => {
+      $("#seGrid").removeEventListener("mouseover", over); window.removeEventListener("mouseup", up);
+      save({ rows: lane.rows.map((x) => ({ ...x })) });
+    };
+    $("#seGrid").addEventListener("mouseover", over); window.addEventListener("mouseup", up);
+  };
+  $("#seGrid").ondragover = (e) => { if (e.dataTransfer.types.includes("text/x-sid")) e.preventDefault(); };
+  $("#seGrid").ondrop = async (e) => { const raw = e.dataTransfer.getData("text/x-sid"); if (!raw) return; e.preventDefault(); addStepRows(lane, [await resolveDropSid(raw)]); };
+}
+function renderStepRange(lane) {
+  const el = $("#seRange"); if (!el) return;
+  const n = lane.end - lane.start;
+  el.textContent = `bar ${lane.start + 1} → ${lane.end + 1} · ${n} bar${n === 1 ? "" : "s"}${n % lane.bars ? "" : ` · ${n / lane.bars}×`}`;
+}
+function stepPlayhead(t) {   // light up the column that's playing
+  if (!SE.n || S.sel !== SE.n || !SE.cells.length) return;
+  const lane = stepLane(SE.n); if (!lane) return;
+  const { o, six, bar } = stepGeo(), b = Math.floor((t - o.bar1) / bar);
+  let col = -1;
+  if (P.playing && b >= lane.start && b < lane.end) col = ((b - lane.start) % lane.bars) * STEPS + Math.floor((t - o.bar1 - b * bar) / six);
+  if (col === SE.col) return;
+  SE.col = col;
+  for (const c of SE.cells) c.classList.toggle("now", +c.dataset.i === col);
+}
+$("#mSteps").onclick = () => newStepLane().catch(alertErr);
 
 // ------------------------------------------------------------ sampler
 const SDEF = { start: 0, end: null, fade_in: 0.002, fade_out: 0.005, pitch: 0, mode: "repitch", reverse: false,

@@ -13,6 +13,7 @@ import numpy as np
 from . import audio, stems as stems_mod
 from .analyze import analyze
 from . import sampler as smp
+from . import steps as steps_mod
 from .warp import warp_to_grid
 
 HOME = Path.home() / "Razormatic"
@@ -187,14 +188,14 @@ class SamplerMixin:
         self.meta["clips"] = [c for c in self.clips() if c["id"] != cid]
         self.save()
 
-    def rendered_sample(self, sid: str) -> np.ndarray:
-        """Rendered sample, cached until its settings change."""
-        s = self.samples()[sid]
-        key = (self.id, sid, json.dumps(s["params"], sort_keys=True))
+    def rendered_sample(self, sid: str, params: dict | None = None) -> np.ndarray:
+        """Rendered sample (or a pad's slice of it, given its params), cached until the settings change."""
+        params = params if params is not None else self.samples()[sid]["params"]
+        key = (self.id, sid, json.dumps(params, sort_keys=True))
         if key not in _RENDER_CACHE:
             if len(_RENDER_CACHE) > 64:
                 _RENDER_CACHE.clear()
-            _RENDER_CACHE[key] = smp.render(self.sample_raw(sid), s["params"])
+            _RENDER_CACHE[key] = smp.render(self.sample_raw(sid), params)
         return _RENDER_CACHE[key]
 
     def sample_lane_audio(self) -> np.ndarray | None:
@@ -221,12 +222,72 @@ class SamplerMixin:
             if p and p["sid"] == sid:
                 pads[i] = None
         self.meta["clips"] = [c for c in self.clips() if c["sid"] != sid]
+        for lane in self.step_lanes():
+            lane["rows"] = [r for r in lane["rows"] if r["sid"] != sid]
         for f in self.path("samples").glob(f"{sid}*.wav"):
             f.unlink()
         self.save()
 
 
-class Project(SamplerMixin):
+class StepsMixin:
+    """Drum step lanes (see steps.py). Each one plays as its own lane, named steps:<id>."""
+
+    def step_lanes(self) -> list:
+        return self.meta.setdefault("steps", [])
+
+    def total_bars(self) -> int:
+        o = self.meta["out"]
+        return max(1, int(np.ceil((o["duration"] - o["bar1"]) / (240.0 / o["bpm"]) - 1e-6)))
+
+    def step_lane(self, lid: str) -> dict:
+        return next(l for l in self.step_lanes() if l["id"] == lid)
+
+    def add_step_lane(self, name: str | None = None, patch: dict | None = None) -> dict:
+        n = len(self.step_lanes()) + 1
+        lane = steps_mod.new_lane(uuid.uuid4().hex[:8], name or f"Steps {n}", self.total_bars())
+        if patch:
+            lane = steps_mod.clean_lane(lane, patch, self.total_bars())
+        self.step_lanes().append(lane)
+        self.save()
+        return lane
+
+    def update_step_lane(self, lid: str, patch: dict) -> dict:
+        lanes = self.step_lanes()
+        i = next(i for i, l in enumerate(lanes) if l["id"] == lid)
+        rows = patch.get("rows")
+        if rows is not None and any(r.get("sid") not in self.samples() for r in rows):
+            raise KeyError("no such sample")
+        lanes[i] = steps_mod.clean_lane(lanes[i], patch, self.total_bars())
+        self.save()
+        return lanes[i]
+
+    def delete_step_lane(self, lid: str) -> None:
+        self.meta["steps"] = [l for l in self.step_lanes() if l["id"] != lid]
+        self.save()
+
+    def step_lane_audio(self, lid: str) -> np.ndarray | None:
+        lane = self.step_lane(lid)
+        o = self.meta["out"]
+
+        def row_audio(r):
+            return self.rendered_sample(r["sid"], r.get("params")) if r["sid"] in self.samples() else None
+
+        return steps_mod.render_lane(lane, row_audio, o["bpm"], o["bar1"], o["duration"], audio.SR)
+
+    def extra_lanes(self) -> dict:
+        """Lanes made in the app (samples lane, step lanes): name -> audio, skipping empty ones."""
+        out = {}
+        lane = self.sample_lane_audio()
+        if lane is not None:
+            out["samples"] = lane
+        for l in self.step_lanes():
+            a = self.step_lane_audio(l["id"])
+            if a is not None:
+                out[f"steps:{l['id']}"] = a
+        return out
+
+
+class Project(SamplerMixin, StepsMixin):
     def __init__(self, folder: Path):
         self.dir = Path(folder)
         self.meta_path = self.dir / "project.json"
@@ -357,11 +418,11 @@ class Project(SamplerMixin):
             else:
                 n = max(len(mix), len(d))
                 mix = np.pad(mix, ((0, n - len(mix)), (0, 0))) + np.pad(d, ((0, n - len(d)), (0, 0)))
-        st = lanes.get("samples", {})
-        on = ("samples" in solo) if solo else not st.get("mute")
-        lane = self.sample_lane_audio() if on else None
-        if lane is not None:
-            progress(0.92, "Mixing samples lane")
+        for name, lane in self.extra_lanes().items():
+            st = lanes.get(name, {})
+            if not ((name in solo) if solo else not st.get("mute")):
+                continue
+            progress(0.92, f"Mixing {name}")
             if audio.eq_active(st):
                 lane, _ = audio.eq3(lane, st)
             lane = lane * float(10 ** (st.get("gain_db", 0) / 20))

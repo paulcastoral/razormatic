@@ -193,3 +193,34 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 .canvaswrap.rul{cursor:pointer}
 #sSel{position:absolute;top:18px;bottom:18px;z-index:4;cursor:grab;border-radius:4px}
 #sSel span{position:absolute;right:4px;top:4px;font:700 10px/1.3 "JetBrains Mono",Menlo,monospace;color:#fff;background:#3b82f6;padding:2px 5px;border-radius:3px;text-align:right;white-space:nowrap}
+
+/* drum step editor */
+.dbody.stepsed{flex-direction:column;flex-wrap:nowrap;gap:8px;flex:1;min-height:0;padding:8px 14px}
+.sehead{display:flex;align-items:center;gap:8px;flex:none;flex-wrap:wrap}
+.sehead .k{margin-left:6px}
+.sehead .sname{width:150px}
+.sehead select{max-width:150px}
+.seg{display:flex;gap:2px}
+.seg .btn.on{background:#3a3000;border-color:#ffd84a;color:#ffd84a}
+.segrid{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:3px;user-select:none}
+.seempty{padding:16px 0}
+.srow{display:flex;gap:10px;height:24px;flex:none;align-items:stretch}
+.srow.muted .cells{opacity:.4}
+.shd{width:310px;flex:none;display:flex;align-items:center;gap:4px}
+.shd .ssid{flex:1;min-width:0;height:22px;font-size:11px;padding:0 4px;line-height:20px}
+.shd .rgain{width:60px;accent-color:#ffd84a}
+.shd .ms{height:20px;width:22px}
+.shd .aud,.shd .rdel{height:20px;width:22px;border:1px solid var(--line2);border-radius:4px;background:var(--panel2);color:#9a9da4;cursor:pointer;font-size:10px;padding:0}
+.shd .aud:hover{color:#ffd84a}.shd .rdel:hover{color:#f06070}
+.cells{flex:1;display:grid;gap:2px}
+.cell{position:relative;background:#2a2c31;border-radius:2px;cursor:pointer;overflow:hidden}
+.cell.odd{background:#24262b}
+.cell.beat{background:#34363c}
+.cell.odd.beat{background:#2d2f35}
+.cell:hover{outline:1px solid #6b6e75}
+.cell i{position:absolute;left:0;right:0;bottom:0;background:#ffd84a;border-radius:2px}
+.cell.now{box-shadow:inset 0 0 0 2px #fff}
+.cell.now.on i{background:#fff3b0}
+.ms.rmute.on{background:#3a2226;color:#f0a0aa;border-color:#7a3a44}
+.ms.rchoke.on{background:#3a3000;color:#ffd84a;border-color:#7a6a2a}
+.sehead .slider em{width:32px}

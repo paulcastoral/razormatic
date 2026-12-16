@@ -1,6 +1,7 @@
 """Local web app: the browser is the screen, Python does the audio."""
 from __future__ import annotations
 
+import io
 import logging
 import shutil
 import tempfile
@@ -10,10 +11,11 @@ import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+import soundfile as sf
 
-from . import stems as stems_mod
+from . import audio, stems as stems_mod
 from .player import Player
 from .project import Project
 from .warp import have_rubberband
@@ -167,6 +169,9 @@ def edit_sample(pid: str, sid: str, body: dict):
     out = p.preview(sid)
     if any(c["sid"] == sid for c in p.clips()):
         _sync_samples_lane(p)
+    for lane in p.step_lanes():
+        if any(r["sid"] == sid for r in lane["rows"]):
+            _sync_step_lane(p, lane["id"])
     return out
 
 
@@ -182,7 +187,9 @@ def delete_sample(pid: str, sid: str):
     p = get(pid)
     p.delete_sample(sid)
     _sync_samples_lane(p)
-    return {"ok": True, "pads": p.pads(), "clips": p.clips()}
+    for lane in p.step_lanes():
+        _sync_step_lane(p, lane["id"])
+    return {"ok": True, "pads": p.pads(), "clips": p.clips(), "steps": p.step_lanes()}
 
 
 @app.post("/api/projects/{pid}/samples/{sid}/extract")
@@ -242,6 +249,64 @@ def _sync_samples_lane(p: Project) -> None:
         _player.set_lane_audio("samples", p.sample_lane_audio())
 
 
+def _sync_step_lane(p: Project, lid: str, gone: bool = False) -> None:
+    if _player is not None and _player.loaded == f"{p.id}:mix":
+        _player.set_lane_audio(f"steps:{lid}", None if gone else p.step_lane_audio(lid))
+
+
+# ------------------------------------------------------------------ step lanes
+@app.get("/api/projects/{pid}/steps")
+def step_lanes(pid: str):
+    return get(pid).step_lanes()
+
+
+@app.post("/api/projects/{pid}/steps")
+def add_step_lane(pid: str, body: dict | None = None):
+    p = get(pid)
+    b = body or {}
+    try:
+        lane = p.add_step_lane(b.get("name"), {k: v for k, v in b.items() if k != "name"} or None)
+    except (KeyError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    _sync_step_lane(p, lane["id"])
+    return lane
+
+
+@app.patch("/api/projects/{pid}/steps/{lid}")
+def edit_step_lane(pid: str, lid: str, body: dict):
+    p = get(pid)
+    try:
+        lane = p.update_step_lane(lid, body)
+    except StopIteration:
+        raise HTTPException(404, "No such step lane")
+    except (KeyError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    _sync_step_lane(p, lid)
+    return lane
+
+
+@app.get("/api/projects/{pid}/steps/{lid}/rows/{ri}/audio")
+def step_row_audio(pid: str, lid: str, ri: int):
+    """One row's sound, to hear it in the step editor."""
+    p = get(pid)
+    try:
+        r = p.step_lane(lid)["rows"][ri]
+        x = p.rendered_sample(r["sid"], r.get("params"))
+    except (StopIteration, IndexError, KeyError):
+        raise HTTPException(404, "No such row")
+    buf = io.BytesIO()
+    sf.write(buf, x, audio.SR, format="WAV", subtype="PCM_16")
+    return Response(buf.getvalue(), media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
+@app.delete("/api/projects/{pid}/steps/{lid}")
+def delete_step_lane(pid: str, lid: str):
+    p = get(pid)
+    p.delete_step_lane(lid)
+    _sync_step_lane(p, lid, gone=True)
+    return p.step_lanes()
+
+
 @app.get("/api/projects/{pid}/clips")
 def clips(pid: str):
     return get(pid).clips()
@@ -288,9 +353,7 @@ def player_load(body: dict):
         grid = (g["bpm"], g["bar1"])
     else:
         files = dict(p.lane_files())
-        lane = p.sample_lane_audio()
-        if lane is not None:
-            files["samples"] = lane
+        files.update(p.extra_lanes())
         o = p.meta["out"]
         grid = (o["bpm"], o["bar1"])
     player().load(f"{p.id}:{which}", files, grid)

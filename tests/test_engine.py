@@ -163,3 +163,30 @@ def test_loop_survives_shorten_and_move():
     before = (p.pos - 1000) % 1000
     p.set(loop=[3.0, 4.0])                                     # move it: same place in the loop
     assert p.pos == 3000 + before
+
+
+def test_step_lane_timing_swing_choke_and_edits():
+    from razormatic import steps
+    sr, bpm, bar1 = 44100, 120.0, 0.25
+    six = 60 / bpm / 4                      # 0.125 s
+    hit = np.ones((int(0.3 * sr), 2), dtype=np.float32)   # longer than a 16th, so choke matters
+    lane = steps.new_lane("a", "Steps 1", 8)
+    lane = steps.clean_lane(lane, {"start": 1, "end": 3, "swing": 0.5,
+                                    "rows": [{"sid": "k", "steps": [1, 0.5] + [0] * 14}]}, 8)
+    assert lane["end"] == 3 and len(lane["rows"][0]["steps"]) == 16
+    t = steps.hit_times(lane, bpm, bar1, 10.0)[0]
+    # bar 2 and bar 3: on the beat, then the 2nd 16th pushed half a 16th late
+    assert [round(x, 4) for x, _ in t] == [bar1 + 2.0, bar1 + 2.0 + 1.5 * six, bar1 + 4.0, bar1 + 4.0 + 1.5 * six]
+    buf = steps.render_lane(lane, {"k": hit}, bpm, bar1, 10.0, sr)
+    a = int(round((bar1 + 2.0) * sr))
+    b = int(round((bar1 + 2.0 + 1.5 * six) * sr))
+    assert buf[:a].max() == 0                       # nothing before the lane starts
+    assert abs(buf[a + 10, 0] - 1.0) < 1e-6         # full velocity
+    assert buf[b - 1, 0] < 0.05                     # first hit choked (faded out) as the next lands
+    assert abs(buf[b + 10, 0] - 0.5) < 1e-6         # second hit at half velocity, not summed
+    # growing the pattern to 2 bars repeats it, and bad values are clamped
+    l2 = steps.clean_lane(lane, {"bars": 2, "swing": 9, "end": 99}, 8)
+    assert l2["rows"][0]["steps"][16:18] == [1.0, 0.5] and l2["swing"] == 0.75 and l2["end"] == 8
+    # no choke: the hits overlap and add up
+    l3 = steps.clean_lane(lane, {"rows": [dict(lane["rows"][0], choke=False)]}, 8)
+    assert abs(steps.render_lane(l3, {"k": hit}, bpm, bar1, 10.0, sr)[b + 10, 0] - 1.5) < 1e-6

@@ -134,7 +134,92 @@ def file(pid: str, name: str):
         raise HTTPException(404)
     if f.suffix == ".json":
         return FileResponse(f, media_type="application/json")
-    return FileResponse(f)
+    return FileResponse(f, headers={"Cache-Control": "no-store"})
+
+
+# ------------------------------------------------------------------ sampler
+def _sample_or_404(p: Project, sid: str):
+    if sid not in p.samples():
+        raise HTTPException(404, "No such sample")
+
+
+@app.get("/api/projects/{pid}/samples")
+def samples(pid: str):
+    p = get(pid)
+    return {"samples": sorted(p.samples().values(), key=lambda s: s.get("created", 0), reverse=True), "pads": p.pads()}
+
+
+@app.post("/api/projects/{pid}/samples")
+def grab(pid: str, body: dict):
+    p = get(pid)
+    try:
+        s = p.grab(body["lane"], body["t0"], body["t1"], body.get("name"))
+    except (KeyError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    return p.preview(s["id"])
+
+
+@app.patch("/api/projects/{pid}/samples/{sid}")
+def edit_sample(pid: str, sid: str, body: dict):
+    p = get(pid)
+    _sample_or_404(p, sid)
+    p.update_sample(sid, body.get("params"), body.get("name"))
+    return p.preview(sid)
+
+
+@app.get("/api/projects/{pid}/samples/{sid}")
+def sample(pid: str, sid: str):
+    p = get(pid)
+    _sample_or_404(p, sid)
+    return p.preview(sid)
+
+
+@app.delete("/api/projects/{pid}/samples/{sid}")
+def delete_sample(pid: str, sid: str):
+    p = get(pid)
+    p.delete_sample(sid)
+    return {"ok": True, "pads": p.pads()}
+
+
+@app.post("/api/projects/{pid}/samples/{sid}/bank")
+def to_bank(pid: str, sid: str):
+    p = get(pid)
+    _sample_or_404(p, sid)
+    return {"path": p.save_sample_to_bank(sid)}
+
+
+@app.post("/api/projects/{pid}/samples/{sid}/slice")
+def slice_sample(pid: str, sid: str, body: dict | None = None):
+    p = get(pid)
+    _sample_or_404(p, sid)
+    b = body or {}
+    return {"pads": p.slice_sample(sid, b.get("mode", "transient"), int(b.get("division", 4)))}
+
+
+@app.put("/api/projects/{pid}/pads/{i}")
+def set_pad(pid: str, i: int, body: dict):
+    p = get(pid)
+    if not 0 <= i < 16:
+        raise HTTPException(400, "Pads are 1-16")
+    return {"pads": p.assign_pad(i, body.get("sid"))}
+
+
+@app.get("/api/projects/{pid}/pads/{i}/audio")
+def pad_audio(pid: str, i: int):
+    p = get(pid)
+    try:
+        return FileResponse(p.pad_audio(i), headers={"Cache-Control": "no-store"})
+    except (KeyError, IndexError) as e:
+        raise HTTPException(404, str(e))
+
+
+@app.post("/api/projects/{pid}/kit")
+def kit(pid: str, body: dict | None = None):
+    p = get(pid)
+    try:
+        return {"path": p.export_kit((body or {}).get("name"))}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 # ------------------------------------------------------------------ player

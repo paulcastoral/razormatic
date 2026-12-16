@@ -12,6 +12,7 @@ import numpy as np
 
 from . import audio, stems as stems_mod
 from .analyze import analyze
+from . import sampler as smp
 from .warp import warp_to_grid
 
 HOME = Path.home() / "Razormatic"
@@ -23,7 +24,130 @@ def slug(name: str) -> str:
     return (s or "track")[:40]
 
 
-class Project:
+class SamplerMixin:
+    """Grabbing ranges from lanes, editing them, pads and kits."""
+
+    def samples(self) -> dict:
+        return self.meta.setdefault("samples", {})
+
+    def pads(self) -> list:
+        p = self.meta.setdefault("pads", [None] * 16)
+        if len(p) < 16:
+            p.extend([None] * (16 - len(p)))
+        return p
+
+    def grab(self, lane: str, t0: float, t1: float, name: str | None = None) -> dict:
+        files = self.lane_files()
+        if lane not in files:
+            raise KeyError(f"no lane {lane}")
+        t0, t1 = sorted((max(0.0, float(t0)), float(t1)))
+        if t1 - t0 < 0.01:
+            raise ValueError("Selection is too short")
+        import soundfile as sf
+
+        info = sf.info(str(files[lane]))
+        a, b = int(t0 * info.samplerate), int(min(t1, info.duration) * info.samplerate)
+        raw, _ = sf.read(str(files[lane]), start=a, stop=b, dtype="float32", always_2d=True)
+        if raw.shape[1] == 1:
+            raw = np.repeat(raw, 2, axis=1)
+        sid = uuid.uuid4().hex[:8]
+        o = self.meta["out"]
+        per = 60 / o["bpm"]
+        bar = lambda t: (t - o["bar1"]) / (4 * per) + 1
+        label = f"{'Full track' if lane == 'mix' else lane.capitalize()} · bars {bar(t0):.2f}–{bar(t1):.2f}"
+        audio.save(self.path("samples", f"{sid}.wav"), raw)
+        pitch = smp.detect_pitch(raw)
+        s = {"id": sid, "name": name or f"{self.meta['name']} {lane} {bar(t0):.1f}", "lane": lane,
+             "t0": round(t0, 4), "t1": round(t1, 4), "label": label, "duration": round(len(raw) / audio.SR, 4),
+             "pitch": pitch, "params": {}, "created": time.time()}
+        self.samples()[sid] = s
+        self.save()
+        return s
+
+    def sample_raw(self, sid: str) -> np.ndarray:
+        if sid not in self.samples():
+            raise KeyError(sid)
+        return audio.load(self.path("samples", f"{sid}.wav"))
+
+    def update_sample(self, sid: str, params: dict | None = None, name: str | None = None) -> dict:
+        s = self.samples()[sid]
+        if params is not None:
+            s["params"] = {k: v for k, v in params.items() if k in smp.DEFAULTS}
+        if name:
+            s["name"] = name
+        self.save()
+        return s
+
+    def preview(self, sid: str) -> dict:
+        s = self.samples()[sid]
+        x = smp.render(self.sample_raw(sid), s["params"])
+        out = self.path("samples", f"{sid}_preview.wav")
+        audio.save(out, x)
+        raw_wave = audio.rgb_waveform(self.sample_raw(sid), per_second=400)
+        return {"sample": s, "rendered_seconds": round(len(x) / audio.SR, 4), "wave": raw_wave,
+                "key_shift": smp.semitones_to_key((s.get("pitch") or {}).get("pc"), self.meta.get("out", {}).get("key"))}
+
+    def slice_sample(self, sid: str, mode: str = "transient", division: int = 4) -> list:
+        s = self.samples()[sid]
+        p = smp.settings(s["params"])
+        raw = self.sample_raw(sid)
+        a = p["start"] or 0.0
+        b = p["end"] or len(raw) / audio.SR
+        seg = raw[int(a * audio.SR): int(b * audio.SR)]
+        pts = smp.slice_points(seg, mode, self.meta["out"]["bpm"], int(division))
+        ends = pts[1:] + [b - a]
+        pads = self.pads()
+        for i in range(16):
+            pads[i] = None
+        for i, (st, en) in enumerate(zip(pts, ends)):
+            params = dict(s["params"], start=round(a + st, 4), end=round(a + en, 4))
+            pads[i] = {"sid": sid, "params": params, "name": f"{s['name']} {i + 1:02d}"}
+        self.save()
+        return pads
+
+    def assign_pad(self, i: int, sid: str | None) -> list:
+        pads = self.pads()
+        if sid is None:
+            pads[i] = None
+        else:
+            s = self.samples()[sid]
+            pads[i] = {"sid": sid, "params": dict(s["params"]), "name": s["name"]}
+        self.save()
+        return pads
+
+    def pad_audio(self, i: int) -> Path:
+        pad = self.pads()[i]
+        if not pad:
+            raise KeyError(f"pad {i + 1} is empty")
+        x = smp.render(self.sample_raw(pad["sid"]), pad["params"])
+        out = self.path("samples", f"pad_{i + 1:02d}.wav")
+        audio.save(out, x)
+        return out
+
+    def save_sample_to_bank(self, sid: str) -> str:
+        s = self.samples()[sid]
+        return str(smp.save_to_bank(smp.render(self.sample_raw(sid), s["params"]), s["name"]))
+
+    def export_kit(self, name: str | None = None) -> str:
+        pads = []
+        for pad in self.pads():
+            pads.append((pad["name"], smp.render(self.sample_raw(pad["sid"]), pad["params"])) if pad else None)
+        if not any(pads):
+            raise ValueError("All 16 pads are empty")
+        return str(smp.export_kit(pads, name or f"{self.meta['name']} kit"))
+
+    def delete_sample(self, sid: str) -> None:
+        self.samples().pop(sid, None)
+        pads = self.pads()
+        for i, p in enumerate(pads):
+            if p and p["sid"] == sid:
+                pads[i] = None
+        for f in self.path("samples").glob(f"{sid}*.wav"):
+            f.unlink()
+        self.save()
+
+
+class Project(SamplerMixin):
     def __init__(self, folder: Path):
         self.dir = Path(folder)
         self.meta_path = self.dir / "project.json"
@@ -145,7 +269,10 @@ class Project:
             progress(0.1 + 0.8 * i / len(files), f"Mixing {name}")
             if not on:
                 continue
-            d = audio.load(f) * float(10 ** (st.get("gain_db", 0) / 20))
+            d = audio.load(f)
+            if audio.eq_active(st):
+                d, _ = audio.eq3(d, st)
+            d = d * float(10 ** (st.get("gain_db", 0) / 20))
             if mix is None:
                 mix = d
             else:

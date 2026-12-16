@@ -37,7 +37,7 @@ def test_grid_and_warp_on_drifting_track(tmp_path):
 def test_player_mixes_lanes_and_click():
     p = Player.__new__(Player)  # no audio device needed
     import threading
-    p.lock = threading.Lock(); p.sr = 44100; p.state = {}; p.click = True; p.playing = True; p.pos = 0
+    p.lock = threading.Lock(); p.sr = 44100; p.state = {}; p.click = True; p.playing = True; p.pos = 0; p.eqz = {}
     from razormatic.player import _click
     p._hi, p._lo = _click(44100, 1600), _click(44100, 1000)
     p.lanes = {"a": np.full((44100, 2), 0.1, np.float32), "b": np.full((44100, 2), 0.2, np.float32)}
@@ -50,3 +50,45 @@ def test_player_mixes_lanes_and_click():
     p._cb(out, 1024, None, None)
     assert np.allclose(out[:, 0], 0.1)              # lane b muted, only lane a
     assert p.pos == 11025 + 1024
+
+
+def test_sampler_render_pitch_slices():
+    from razormatic import sampler as smp
+    sr = 44100
+    t = np.arange(sr) / sr
+    tone = (np.sin(2 * np.pi * 220.0 * t) * 0.5).astype(np.float32)     # A3, one second
+    x = np.stack([tone, tone], axis=1)
+    p = smp.detect_pitch(x)
+    assert p and p["note"] == "A"
+    assert smp.semitones_to_key(p["pc"], "8A") == 0                     # already A minor's root
+    assert smp.semitones_to_key(p["pc"], "5A") == 3                     # up to C
+    up = smp.render(x, {"pitch": 12, "mode": "repitch"})
+    assert abs(len(up) - sr / 2) < 2                                    # an octave up plays twice as fast
+    keep = smp.render(x, {"pitch": 12, "mode": "keep"})
+    assert abs(len(keep) - sr) < sr * 0.02                              # length kept
+    trimmed = smp.render(x, {"start": 0.25, "end": 0.75, "reverse": True, "attack": 0.05, "release": 0.05})
+    assert abs(len(trimmed) - sr / 2) < 2 and abs(trimmed[0, 0]) < 1e-3
+    hits = np.zeros((sr * 2, 2), np.float32)
+    for k in range(8):
+        s = int(k * 0.25 * sr)
+        hits[s:s + 2000] = (np.random.default_rng(k).standard_normal((2000, 1)) * np.exp(-np.arange(2000) / 300)[:, None]).astype(np.float32)
+    pts = smp.slice_points(hits, "transient")
+    assert len(pts) == 8 and abs(pts[3] - 0.75) < 0.02
+    assert len(smp.slice_points(hits, "grid", bpm=120, division=4)) == 4   # 2 s at 120 BPM = one bar
+
+
+def test_lane_eq_flat_kill_and_blocks():
+    from razormatic.audio import eq3, eq_active
+    sr = 44100
+    t = np.arange(sr) / sr
+    x = (np.stack([np.sin(2 * np.pi * 60 * t) + np.sin(2 * np.pi * 1000 * t)] * 2, axis=1) * 0.3).astype(np.float32)
+    level = lambda y, f: np.abs(np.fft.rfft(y[sr // 2:, 0]))[int(f / 2)]
+    assert not eq_active({"eq_low": 0, "eq_mid": 0})
+    y, _ = eq3(x, {"eq_low": -24})                                   # kill the lows
+    assert level(y, 60) / level(x, 60) < 0.05 and abs(level(y, 1000) / level(x, 1000) - 1) < 0.02
+    whole, _ = eq3(x, {"eq_mid": -6})
+    z, parts = None, []
+    for i in range(0, sr, 1024):                                     # playback runs block by block
+        part, z = eq3(x[i:i + 1024], {"eq_mid": -6}, zi=z)
+        parts.append(part)
+    assert np.allclose(np.concatenate(parts), whole, atol=1e-6)

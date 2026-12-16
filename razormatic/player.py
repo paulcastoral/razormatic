@@ -32,6 +32,7 @@ class Player:
         self.click = False
         self.grid = (120.0, 0.0)   # bpm, bar1 seconds
         self.loaded = None
+        self.eqz: dict[str, tuple] = {}   # EQ filter state per lane
         self.stream = None
         self.error = None
         self.sr = audio.SR
@@ -66,6 +67,7 @@ class Player:
                 self.state.setdefault(kw["lane"], {}).update(kw.get("settings", {}))
             if "pos" in kw:
                 self.pos = int(max(0, min(self.length, float(kw["pos"]) * self.sr)))
+                self.eqz = {}
             if "playing" in kw:
                 self.playing = bool(kw["playing"]) and self.length > 0
             if "click" in kw:
@@ -93,7 +95,12 @@ class Player:
                     continue
                 g = 10 ** (st.get("gain_db", 0) / 20)
                 m = min(n, len(d) - a)
-                out[:m] += d[a:a + m] * g
+                chunk = d[a:a + m]
+                if audio.eq_active(st):
+                    chunk, self.eqz[name] = audio.eq3(chunk, st, self.sr, self.eqz.get(name))
+                else:
+                    self.eqz.pop(name, None)
+                out[:m] += chunk * g
             if self.click:
                 bpm, bar1 = self.grid
                 period = 60.0 / bpm * self.sr

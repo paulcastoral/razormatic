@@ -77,3 +77,57 @@ def rgb_waveform(data: np.ndarray, sr: int = SR, per_second: int = 100) -> dict:
         return np.clip(np.round(a * 255), 0, 255).astype(np.uint8).tolist()
 
     return {"per_second": per_second, "peak": q(peak), "low": q(E[0]), "mid": q(E[1]), "high": q(E[2])}
+
+
+# ------------------------------------------------------------------ 3-band EQ
+EQ_LOW_HZ, EQ_HIGH_HZ = 250.0, 4000.0
+EQ_KILL_DB = -24.0   # at or below this a band is cut completely, like a DJ mixer kill
+
+
+def _lr4(kind: str, hz: float, sr: int):
+    """Linkwitz-Riley 24 dB/oct: a 2nd-order Butterworth run twice."""
+    from scipy.signal import butter
+
+    sos = butter(2, hz / (sr / 2), kind, output="sos")
+    return np.vstack([sos, sos])
+
+
+def _eq_sos(sr: int):
+    low = _lr4("lowpass", EQ_LOW_HZ, sr)
+    mid = np.vstack([_lr4("highpass", EQ_LOW_HZ, sr), _lr4("lowpass", EQ_HIGH_HZ, sr)])
+    high = _lr4("highpass", EQ_HIGH_HZ, sr)
+    return low, mid, high
+
+
+_SOS = {}
+
+
+def eq_gain(db: float) -> float:
+    return 0.0 if db <= EQ_KILL_DB else float(10 ** (db / 20))
+
+
+def eq_active(st: dict) -> bool:
+    return any(abs(float(st.get(k, 0) or 0)) > 1e-3 for k in ("eq_low", "eq_mid", "eq_high"))
+
+
+def eq3(x: np.ndarray, st: dict, sr: int = SR, zi=None):
+    """DJ-mixer style low / mid / high EQ with Linkwitz-Riley crossovers at 250 Hz and 4 kHz.
+
+    The three bands add back up flat, and a band pulled all the way down is killed
+    (24 dB/oct slopes). With every band at 0 dB the EQ is skipped entirely.
+    `zi` carries filter state between playback blocks. Returns (y, zi).
+    """
+    from scipy.signal import sosfilt
+
+    if sr not in _SOS:
+        _SOS[sr] = _eq_sos(sr)
+    bands = _SOS[sr]
+    if zi is None:
+        zi = [np.zeros((sos.shape[0], 2, x.shape[1])) for sos in bands]
+    y = np.zeros_like(x, dtype=np.float64)
+    new_zi = []
+    for sos, z, key in zip(bands, zi, ("eq_low", "eq_mid", "eq_high")):
+        b, z = sosfilt(sos, x, axis=0, zi=z)
+        new_zi.append(z)
+        y += b * eq_gain(float(st.get(key, 0) or 0))
+    return y.astype(np.float32), new_zi

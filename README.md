@@ -34,6 +34,14 @@ each). After that, everything works offline.
    - Shift-scroll moves through the track.
    - **Render mix** writes `<name> (Razor Rework).wav`.
 
+5. **Sampler:** drag on any lane to select a range. It snaps to beats; hold alt to ignore the grid, or use the 1–128 beat-select pads.
+   - **Send to Sampler** grabs the selection from that stem.
+   - In the sampler you can drag the S / E handles and set pitch (**Repitch** changes speed like a classic sampler, **Keep length** keeps formants), cents and **Snap to key**.
+   - Shape it with the envelope, HP / LP, gain, fades, reverse and normalize.
+   - **Slice** by transients or by 1/4, 1/8 or 1/16 of a bar onto the 16 pads. Click a pad to play it, ＋ puts the current sample on it, and alt-click clears it.
+   - **Save to bank** writes a WAV to `~/Razormatic/bank/`. **Export DJS-1000 kit** writes `~/Razormatic/kits/<name>/01–16 *.wav` (16-bit, 64 s max per pad) ready for DJS-TSP Project Creator.
+   - Grabs are never changed; every setting is a recipe you can undo.
+
 Projects live in `~/Razormatic/projects/<track>/`: the source, `warped.wav`, `stems/`, `exports/` and `project.json`.
 
 ## Command line
@@ -62,7 +70,8 @@ uv run pytest                           # engine tests on a synthetic drifting t
 
 - [x] **Phase 1:** load, analyze, set the grid, warp, stems, lanes, playback, render
 - [ ] **Phase 2:** beat-select edit mode (1–128 beats; copy, paste, insert, repeat), on the whole track or one stem
-- [ ] **Phase 3:** sampler editor (pitch / repitch, trim, slice, pads, DJS-1000 kit export) and auto-suggested samples
+- [x] **Phase 3:** sampler editor (pitch / repitch, trim, envelope, filter, slice, pads, DJS-1000 kit export)
+- [ ] **Phase 3b:** auto-suggested samples on the lanes, grabbing from a second source
 - [ ] **Phase 4:** extra lanes: drum steps, one-shots, loops, key-snapped samples; second source slot
 - [ ] **Phase 5:** mastering: reference matching (Matchering), loudness targets, A/B, export options
 

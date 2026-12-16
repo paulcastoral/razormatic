@@ -315,6 +315,14 @@ _edit_lock = threading.Lock()
 
 
 def _sync_samples_lane(p: Project) -> None:
+    """Re-render the clip lanes (the Samples lane and every copy lane) into the player."""
+    if _player is not None and _player.loaded == f"{p.id}:mix":
+        for l in p.copy_lanes():
+            _player.set_lane_audio(f"copy:{l['id']}", p.sample_lane_audio(f"copy:{l['id']}"))
+    _sync_samples_only(p)
+
+
+def _sync_samples_only(p: Project) -> None:
     if _player is not None and _player.loaded == f"{p.id}:mix":
         _player.set_lane_audio("samples", p.sample_lane_audio())
 
@@ -404,6 +412,27 @@ def edit(pid: str, body: dict):
     return state
 
 
+@app.post("/api/projects/{pid}/copy")
+def copy_to_lane(pid: str, body: dict):
+    """Copy a lane selection onto a copy lane under that lane (a new one with new_lane)."""
+    p = get(pid)
+    try:
+        r = p.copy_to_lane(body["lane"], body["t0"], body["t1"], bool(body.get("new_lane")))
+    except (KeyError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    _sync_samples_lane(p)
+    return {**r, "clips": p.clips(), "copy_lanes": p.copy_lanes()}
+
+
+@app.delete("/api/projects/{pid}/copy/{lid}")
+def delete_copy_lane(pid: str, lid: str):
+    p = get(pid)
+    p.delete_copy_lane(lid)
+    if _player is not None and _player.loaded == f"{p.id}:mix":
+        _player.set_lane_audio(f"copy:{lid}", None)
+    return {"clips": p.clips(), "copy_lanes": p.copy_lanes()}
+
+
 @app.get("/api/projects/{pid}/clips")
 def clips(pid: str):
     return get(pid).clips()
@@ -413,7 +442,7 @@ def clips(pid: str):
 def add_clip(pid: str, body: dict):
     p = get(pid)
     try:
-        p.add_clip(body["sid"], body["at"], body.get("repeats", 1), body.get("gain_db", 0))
+        p.add_clip(body["sid"], body["at"], body.get("repeats", 1), body.get("gain_db", 0), body.get("lane", "samples"))
     except KeyError:
         raise HTTPException(404, "No such sample")
     _sync_samples_lane(p)

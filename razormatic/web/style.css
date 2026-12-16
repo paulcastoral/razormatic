@@ -137,7 +137,7 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--good);margin-right:6px}
 .ovrow,.ruler{display:flex;border-bottom:1px solid var(--line)}
 .lanehead{width:200px;flex:none;padding:0 10px;display:flex;align-items:center;border-right:1px solid var(--line);font-size:10px;letter-spacing:.08em}
-.canvaswrap.ov{height:52px;min-height:0;border:none;border-radius:0;flex:1}
+.canvaswrap.ov{height:var(--ovh,52px);min-height:0;border:none;border-radius:0;flex:1}
 .canvaswrap.rul{height:22px;min-height:0;border:none;border-radius:0;flex:1;background:#17181b;cursor:default}
 .viewbox{position:absolute;top:0;bottom:0;border:1px solid var(--accent);background:#ff7a2e22;pointer-events:none}
 .lanes{flex:1;min-height:0;overflow:auto;position:relative}
@@ -310,3 +310,9 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 .secmenu .smi{height:26px;padding:0 8px;border-radius:5px;border:none;background:none;text-align:left;cursor:pointer;font-size:12px}
 .secmenu .smi:hover:not(:disabled){background:var(--panel2)}
 .secmenu .smi:disabled{opacity:.35;cursor:default}
+
+.ovgrip{height:6px;flex:none;cursor:ns-resize;background:#0f1012;border-bottom:1px solid var(--line);position:relative}
+.ovgrip::after{content:"";position:absolute;left:50%;top:2px;width:36px;height:2px;margin-left:-18px;border-radius:2px;background:#3a3d44}
+.ovgrip:hover::after,.ovgrip.drag::after{background:var(--accent)}
+.lane.child .head{padding-left:18px;background:linear-gradient(90deg,rgba(255,255,255,.03),transparent)}
+.lane.child .head .nm .lt{font-weight:600}

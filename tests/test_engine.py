@@ -391,3 +391,30 @@ def test_warp_when_the_first_beat_is_at_zero():
     r = warp_to_grid(y, beats * 1.002, 112.0 / 1.002, 112.0, 0.0)
     assert r.engine != "none" and r.style == "straight"
     assert abs(len(r.audio) / 44100 - len(y) / 44100 / 1.002) < 0.05   # stretched onto the grid
+
+
+def test_copy_a_selection_to_a_lane_under_it(tmp_path):
+    from razormatic import project as proj, audio as A
+    sr = A.SR
+    (tmp_path / "t" / "stems").mkdir(parents=True)
+    p = proj.Project(tmp_path / "t")
+    p.meta = {"name": "T", "out": {"stems": ["drums", "vocals"], "duration": 4.0, "bpm": 120.0, "bar1": 0.0}}
+    voc = np.zeros((4 * sr, 2), dtype=np.float32)
+    voc[sr:2 * sr] = 0.5                                              # a phrase from 1 s to 2 s
+    A.save(p.path("stems", "vocals.wav"), voc)
+    A.save(p.path("stems", "drums.wav"), np.zeros((4 * sr, 2), dtype=np.float32))
+    r = p.copy_to_lane("vocals", 1.0, 2.0)
+    lane = r["lane"]
+    assert p.copy_lanes()[0]["name"] == "Vocals copy" and p.copy_lanes()[0]["parent"] == "vocals"
+    assert r["clip"]["at"] == 1.0 and r["clip"]["lane"] == lane          # lands right under the original
+    p.update_clip(r["clip"]["id"], at=3.0)                              # move it later
+    a = p.extra_lanes()[lane]
+    assert a[int(3.5 * sr), 0] > 0.4 and a[int(1.5 * sr), 0] == 0       # the copy plays at 3 s now
+    assert "samples" not in p.extra_lanes()                             # the Samples lane stays empty
+    r2 = p.copy_to_lane("vocals", 1.0, 1.5)                             # the next copy joins the same lane
+    assert r2["lane"] == lane and len(p.copy_lanes()) == 1
+    r3 = p.copy_to_lane("vocals", 1.0, 1.5, new_lane=True)              # shift-copy: a second lane
+    assert r3["lane"] != lane and p.copy_lanes()[1]["name"] == "Vocals copy 2"
+    assert p.lane_label(r3["lane"]) == "Vocals copy 2"
+    p.delete_copy_lane(lane[5:])
+    assert len(p.copy_lanes()) == 1 and all(c["lane"] != lane for c in p.clips())

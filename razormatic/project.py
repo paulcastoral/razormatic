@@ -174,11 +174,14 @@ class SamplerMixin:
     def clips(self) -> list:
         return self.meta.setdefault("clips", [])
 
-    def add_clip(self, sid: str, at: float, repeats: int = 1, gain_db: float = 0.0) -> dict:
+    def add_clip(self, sid: str, at: float, repeats: int = 1, gain_db: float = 0.0, lane: str = "samples") -> dict:
+        """A sample placed on a clip lane: the Samples lane, or a copy lane (copy:<id>)."""
         if sid not in self.samples():
             raise KeyError(sid)
+        if lane != "samples" and lane not in {f"copy:{l['id']}" for l in self.copy_lanes()}:
+            raise KeyError(lane)
         c = {"id": uuid.uuid4().hex[:8], "sid": sid, "at": round(max(0.0, float(at)), 6),
-             "repeats": max(1, int(repeats)), "gain_db": float(gain_db)}
+             "repeats": max(1, int(repeats)), "gain_db": float(gain_db), "lane": lane}
         self.clips().append(c)
         self.save()
         return c
@@ -208,9 +211,35 @@ class SamplerMixin:
             _RENDER_CACHE[key] = smp.render(self.sample_raw(sid), params)
         return _RENDER_CACHE[key]
 
-    def sample_lane_audio(self) -> np.ndarray | None:
-        """The samples lane as one buffer the length of the track (None when empty)."""
-        clips = [c for c in self.clips() if c["sid"] in self.samples()]
+    # ------------------------------------------------------------ copy lanes
+    def copy_lanes(self) -> list:
+        """Lanes of copies cut from a stem, shown under it: [{id, parent, name}]."""
+        return self.meta.setdefault("copy_lanes", [])
+
+    def copy_to_lane(self, parent: str, t0: float, t1: float, new_lane: bool = False) -> dict:
+        """Copy a stretch of a lane into a copy lane under it, at the same spot, ready to move."""
+        label = self.lane_label(parent)
+        s = self.grab(parent, t0, t1)
+        o = self.meta["out"]
+        s["name"] = f"{label} copy · bar {(min(t0, t1) - o['bar1']) / (240 / o['bpm']) + 1:.1f}"
+        mine = [l for l in self.copy_lanes() if l["parent"] == parent]
+        if mine and not new_lane:
+            lane = mine[-1]
+        else:
+            lane = {"id": uuid.uuid4().hex[:8], "parent": parent,
+                    "name": f"{label} copy" + (f" {len(mine) + 1}" if mine else "")}
+            self.copy_lanes().append(lane)
+        c = self.add_clip(s["id"], min(t0, t1), lane=f"copy:{lane['id']}")
+        return {"lane": f"copy:{lane['id']}", "clip": c, "sample": s}
+
+    def delete_copy_lane(self, lid: str) -> None:
+        self.meta["copy_lanes"] = [l for l in self.copy_lanes() if l["id"] != lid]
+        self.meta["clips"] = [c for c in self.clips() if c.get("lane", "samples") != f"copy:{lid}"]
+        self.save()
+
+    def sample_lane_audio(self, lane: str = "samples") -> np.ndarray | None:
+        """A clip lane (the Samples lane or a copy lane) as one buffer the length of the track (None when empty)."""
+        clips = [c for c in self.clips() if c["sid"] in self.samples() and c.get("lane", "samples") == lane]
         if not clips:
             return None
         n = int(round(self.meta["out"]["duration"] * audio.SR))
@@ -290,6 +319,10 @@ class StepsMixin:
         lane = self.sample_lane_audio()
         if lane is not None:
             out["samples"] = lane
+        for l in self.copy_lanes():
+            a = self.sample_lane_audio(f"copy:{l['id']}")
+            if a is not None:
+                out[f"copy:{l['id']}"] = a
         for l in self.step_lanes():
             a = self.step_lane_audio(l["id"])
             if a is not None:
@@ -584,6 +617,8 @@ class Project(SamplerMixin, StepsMixin, EditMixin):
             return "Full track"
         if name == "samples":
             return "Samples"
+        if name.startswith("copy:"):
+            return next((l["name"] for l in self.copy_lanes() if f"copy:{l['id']}" == name), "Copy")
         if name.startswith("steps:"):
             try:
                 return self.step_lane(name[6:])["name"]

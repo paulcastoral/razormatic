@@ -174,3 +174,6 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 .btn.looping{border-color:var(--accent);color:var(--accent);background:#2a1d14}
 .lane .canvaswrap.dropping{outline:2px dashed #c4a2ff;outline-offset:-2px}
 .sItems button[draggable=true]{cursor:grab}
+#loopBand{position:absolute;top:0;background:rgba(255,122,46,.08);border-left:2px solid rgba(255,122,46,.8);border-right:2px solid rgba(255,122,46,.8);pointer-events:none;z-index:2}
+#mLoop.looping{border-color:var(--accent);color:var(--accent);background:#2a1d14}
+#mLoopLen{height:30px}

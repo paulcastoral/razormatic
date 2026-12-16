@@ -48,7 +48,7 @@
     <main class="colC">
       <div class="card grow">
         <div class="row">
-          <b class="h">GRID CHECK</b><span class="dim">click: playhead · pinch or ⌘-scroll: zoom · scroll: move</span>
+          <b class="h">GRID CHECK</b><span class="dim">click: playhead · double-click a hit: set 1.1 there · drag the 1.1 flag · pinch: zoom</span>
           <div class="spacer"></div>
           <label class="dim">view <select id="gZoom"><option value="" hidden>custom</option><option value="1">1 bar</option><option value="2">2 bars</option><option value="4">4 bars</option><option value="8" selected>8 bars</option><option value="16">16 bars</option><option value="32">32 bars</option></select></label>
         </div>
@@ -56,12 +56,13 @@
         <div class="canvaswrap small" id="gOvWrap"><div class="playhead" id="gOvHead"></div></div>
         <div class="row wrap">
           <button id="gPlay" class="btn accent">▶ Play with click</button>
-          <span class="dim">Bar 1:</span>
+          <span class="dim">1.1:</span>
           <button class="btn" data-nudge="-1b">← 1 beat</button>
           <button class="btn" data-nudge="1b">1 beat →</button>
           <button class="btn" data-nudge="-10ms">← 10 ms</button>
           <button class="btn" data-nudge="10ms">10 ms →</button>
-          <button class="btn" id="gSetBar1">Set bar 1 at playhead</button>
+          <button class="btn" id="gSetBar1">Set 1.1 at playhead</button>
+          <button class="btn" id="gGoBar1">Go to 1.1</button>
           <div class="spacer"></div>
           <span id="gBar1" class="mono dim"></span>
         </div>
@@ -99,6 +100,8 @@
 <section id="main" class="screen hidden">
   <div class="mbar">
     <button id="mPlay" class="btn accent play" title="Play / pause (space)">▶</button>
+    <button id="mLoop" class="btn" title="Loop all lanes: the selection, or this many bars from the current bar (L)">⟳ Loop</button>
+    <select id="mLoopLen" title="Loop length when nothing is selected"><option value="1">1 bar</option><option value="2">2 bars</option><option value="4" selected>4 bars</option><option value="8">8 bars</option><option value="16">16 bars</option></select>
     <div class="chip mono"><span class="dim">BPM</span> <b id="mBpm"></b></div>
     <div class="chip mono"><span class="dim">KEY</span> <b id="mKey"></b></div>
     <div class="chip mono"><span class="dot"></span><b id="mGridMode"></b></div>

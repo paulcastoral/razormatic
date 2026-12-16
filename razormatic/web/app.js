@@ -37,7 +37,8 @@ const P = {
   playing: false, pos: 0, dur: 0, t0: 0, p0: 0, which: null, fallback: false,
   async load(which) {
     this.stop(true);
-    this.loopR = null; S.looping = false;
+    this.loopR = null; S.looping = false; S.loopAll = null;
+    const lb = $("#mLoop"); if (lb) { lb.classList.remove("looping"); lb.textContent = "⟳ Loop"; }
     this.which = which;
     this.fallback = !(S.status && S.status.player && S.status.player.available);
     if (this.fallback) {
@@ -155,9 +156,19 @@ function drawGridLines(canvas, t0, t1, bpm, bar1, opts = {}) {
     if (!down && (t1 - t0) / per > 64) continue;
     ctx.fillStyle = down ? "rgba(255,48,48,.9)" : "rgba(31,163,201,.6)";
     ctx.fillRect(Math.round(x), 0, down ? 2 : 1, h);
-    if (down && opts.labels && (t1 - t0) / per <= 72 && x > -20) {
+    if (down && opts.labels && (t1 - t0) / per <= 72 && x > -20 && k !== 0) {
       ctx.fillStyle = "#e8e8ea"; ctx.font = "10px JetBrains Mono, Menlo, monospace";
-      ctx.fillText(String(k / 4 + 1), x + 4, 11);
+      ctx.fillText(`${k / 4 + 1}.1`, x + 4, 11);
+    }
+  }
+  if (opts.bar1Flag) {
+    const x = Math.round(px(bar1));
+    if (x > -40 && x < w + 40) {
+      ctx.fillStyle = "#ff3030"; ctx.fillRect(x - 1, 0, 3, h);
+      ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x - 1, 0, 40, 18, [0, 4, 4, 0]) : ctx.rect(x - 1, 0, 40, 18); ctx.fill();
+      ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x - 1, h - 18, 40, 18, [0, 4, 4, 0]) : ctx.rect(x - 1, h - 18, 40, 18); ctx.fill();
+      ctx.fillStyle = "#fff"; ctx.font = "700 11px JetBrains Mono, Menlo, monospace";
+      ctx.fillText("1.1", x + 5, 13); ctx.fillText("⇠⇢", x + 5, h - 5);
     }
   }
 }
@@ -278,13 +289,13 @@ function drawGrid() {
   const t0 = S.grid.view0, t1 = t0 + span;
   const wrap = $("#gWrap");
   drawWave(layer(wrap, "w"), S.waves.source, t0, t1);
-  drawGridLines(layer(wrap, "g"), t0, t1, g.bpm, g.bar1, { labels: true });
+  drawGridLines(layer(wrap, "g"), t0, t1, g.bpm, g.bar1, { labels: true, bar1Flag: true });
   const ov = $("#gOvWrap");
   drawWave(layer(ov, "w"), S.waves.source, 0, a.duration, { bg: "#0b0b0c" });
   const oc = layer(ov, "v"), { ctx, w, h } = fit(oc);
   ctx.strokeStyle = "#ff7a2e"; ctx.lineWidth = 1.5;
   ctx.strokeRect((t0 / a.duration) * w, 1, (span / a.duration) * w, h - 2);
-  $("#gBar1").textContent = `bar 1 at ${g.bar1.toFixed(3)} s`;
+  $("#gBar1").textContent = `1.1 at ${g.bar1.toFixed(3)} s · drag the red 1.1 flag, or double-click a hit`;
   drawDrift();
 }
 
@@ -319,9 +330,58 @@ const gridCenter = () => {
   return t >= S.grid.view0 && t <= S.grid.view0 + span ? [t, (t - S.grid.view0) / span] : [S.grid.view0 + span / 2, 0.5];
 };
 $("#gZoom").onchange = (e) => { if (e.target.value) { const [t, f] = gridCenter(); zoomGrid(+e.target.value, t, f); } };
-$("#gWrap").addEventListener("click", (e) => {
-  const r = e.currentTarget.getBoundingClientRect(), per = 60 / S.project.grid.bpm;
-  const t = S.grid.view0 + ((e.clientX - r.left) / r.width) * S.grid.zoomBars * 4 * per;
+// nearest attack: a detected beat within 40 ms, else the sharpest rise in the waveform nearby
+function snapTransient(t, alt) {
+  if (alt) return t;
+  const beats = S.project.analysis.beats;
+  let best = null, bd = 0.04;
+  for (const b of beats) { const d = Math.abs(b - t); if (d < bd) { bd = d; best = b; } }
+  if (best !== null) return best;
+  const w = S.waves.source, ps = w.per_second, c = Math.round(t * ps), r = Math.round(0.03 * ps);
+  let bi = c, bv = -1;
+  for (let i = Math.max(1, c - r); i < Math.min(w.peak.length, c + r); i++) {
+    const rise = w.peak[i] - w.peak[i - 1] + 0.3 * (w.low[i] - w.low[i - 1]);
+    if (rise > bv) { bv = rise; bi = i; }
+  }
+  return bi / ps;
+}
+function gridTimeAt(wrap, clientX) {
+  const r = wrap.getBoundingClientRect(), per = 60 / S.project.grid.bpm;
+  return S.grid.view0 + ((clientX - r.left) / r.width) * S.grid.zoomBars * 4 * per;
+}
+function nearBar1(wrap, clientX) {
+  const r = wrap.getBoundingClientRect(), per = 60 / S.project.grid.bpm, span = S.grid.zoomBars * 4 * per;
+  const x = ((S.project.grid.bar1 - S.grid.view0) / span) * r.width + r.left;
+  return clientX >= x - 8 && clientX <= x + 44;
+}
+$("#gWrap").addEventListener("mousemove", (e) => {
+  if (!S.project || S.screen !== "grid") return;
+  e.currentTarget.style.cursor = nearBar1(e.currentTarget, e.clientX) ? "ew-resize" : "crosshair";
+});
+$("#gWrap").addEventListener("mousedown", (e) => {
+  if (e.button !== 0) return;
+  const wrap = e.currentTarget, x0 = e.clientX, start = S.project.grid.bar1;
+  if (!nearBar1(wrap, x0)) {
+    const up = (ev) => { window.removeEventListener("mouseup", up); if (Math.abs(ev.clientX - x0) < 4) P.seek(gridTimeAt(wrap, ev.clientX)); };
+    window.addEventListener("mouseup", up);
+    return;
+  }
+  // drag the whole grid by its 1.1 line
+  e.preventDefault();
+  const t0 = gridTimeAt(wrap, x0);
+  const move = (ev) => {
+    const t = start + (gridTimeAt(wrap, ev.clientX) - t0);
+    S.project.grid.bar1 = Math.max(0, +snapTransient(t, ev.altKey).toFixed(4));
+    drawGrid();
+    const d = (S.project.grid.bar1 - start) * 1000;
+    $("#gBar1").textContent = `1.1 at ${S.project.grid.bar1.toFixed(3)} s (${d >= 0 ? "+" : ""}${d.toFixed(0)} ms) · alt = no snap`;
+  };
+  const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); setGrid({ bar1: S.project.grid.bar1 }); };
+  window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
+});
+$("#gWrap").addEventListener("dblclick", (e) => {
+  const t = snapTransient(gridTimeAt(e.currentTarget, e.clientX), e.altKey);
+  setGrid({ bar1: Math.max(0, +t.toFixed(4)) });
   P.seek(t);
 });
 $("#gOvWrap").addEventListener("click", (e) => {
@@ -346,12 +406,11 @@ $$("[data-nudge]").forEach((b) => (b.onclick = () => {
   const d = v.endsWith("ms") ? parseFloat(v) / 1000 : parseFloat(v) * per;
   setGrid({ bar1: Math.max(0, +(g.bar1 + d).toFixed(4)) });
 }));
-$("#gSetBar1").onclick = () => {
-  // snap to the nearest detected beat within 60 ms, else exactly the playhead
-  const t = P.now(), beats = S.project.analysis.beats;
-  let best = t, bd = 0.06;
-  for (const b of beats) if (Math.abs(b - t) < bd) { bd = Math.abs(b - t); best = b; }
-  setGrid({ bar1: +best.toFixed(4) });
+$("#gSetBar1").onclick = () => setGrid({ bar1: +snapTransient(P.now()).toFixed(4) });
+$("#gGoBar1").onclick = () => {
+  const per = 60 / S.project.grid.bpm;
+  S.grid.view0 = Math.max(0, S.project.grid.bar1 - S.grid.zoomBars * per);
+  drawGrid(); P.seek(S.project.grid.bar1);
 };
 $("#gBpm").onchange = (e) => { const v = parseFloat(e.target.value); if (v > 40 && v < 250) setGrid({ bpm: +v.toFixed(3) }); else fillBpm(); };
 $("#gHalf").onclick = () => setGrid({ bpm: +(S.project.grid.bpm / 2).toFixed(3) });
@@ -513,6 +572,11 @@ function drawMain() {
   // ruler
   const { ctx, w, h } = fit($("#mRuler"));
   ctx.fillStyle = "#17181b"; ctx.fillRect(0, 0, w, h);
+  if (S.loopAll) {
+    const lx0 = ((S.loopAll.t0 - t0) / span) * w, lx1 = ((S.loopAll.t1 - t0) / span) * w;
+    ctx.fillStyle = "rgba(255,122,46,.85)"; ctx.fillRect(lx0, 0, lx1 - lx0, 6);
+    ctx.fillStyle = "rgba(255,122,46,.25)"; ctx.fillRect(lx0, 6, lx1 - lx0, h - 6);
+  }
   const per = 60 / o.bpm, barLen = 4 * per;
   const step = span / barLen > 64 ? 8 : span / barLen > 32 ? 4 : 1;
   ctx.fillStyle = "#a3a6ad"; ctx.font = "10px JetBrains Mono, Menlo, monospace";
@@ -530,6 +594,7 @@ function drawMain() {
     drawClipLane(layer(wrap, "w"), S.waves[n] || S.waves.mix, t0, t1, o, LANE_COLORS[n] || "#c9ccd2", label, off);
   }
   drawRanges();
+  drawLoopBand();
   // overview: rekordbox style plus a red phrase grid (every 4 bars, brighter every 16)
   const oc = layer(ov, "g"), og = fit(oc), barLen2 = 4 * (60 / o.bpm);
   for (let b = 0; o.bar1 + b * barLen2 < o.duration; b += 4) {
@@ -570,6 +635,35 @@ $("#mZoom").onchange = (e) => { S.main.zoomBars = +e.target.value; drawMain(); }
 $("#mClick").onchange = (e) => P.click(e.target.checked);
 $("#mQuant").onchange = (e) => (S.quant = +e.target.value);
 $("#mPlay").onclick = async () => { P.playing ? P.stop() : await P.play(); updatePlayButtons(); };
+
+// ---- loop all lanes (top bar). The lane panel's "Loop selection" solos one lane instead.
+async function setLoopAll(r, start) {
+  S.loopAll = r ? { t0: r.t0, t1: r.t1 } : null;
+  if (r) { S.looping = false; P.setLoop([r.t0, r.t1], null); }
+  else if (!S.looping) P.setLoop(null);
+  $("#mLoop").classList.toggle("looping", !!r);
+  $("#mLoop").textContent = r ? `⟳ ${rangeText(r).split(" · ")[0]}` : "⟳ Loop";
+  if (r && start) {
+    const t = P.now();
+    if (t < r.t0 || t >= r.t1) await P.seek(r.t0);
+    if (!P.playing) await P.play();
+    updatePlayButtons();
+  }
+  drawMain();
+  if (S.sel && !SM.open && !S.selClip) selectLane(S.sel);
+}
+$("#mLoop").onclick = () => {
+  if (S.loopAll) return setLoopAll(null);
+  const o = S.project.out, bl = (60 / o.bpm) * 4;
+  const r = S.range ? { t0: S.range.t0, t1: S.range.t1 }
+    : (() => { const t0 = Math.max(0, barStart(P.now())); return { t0, t1: Math.min(o.duration, t0 + +$("#mLoopLen").value * bl) }; })();
+  setLoopAll(r, true);
+};
+$("#mLoopLen").onchange = () => {
+  if (!S.loopAll || S.range) return;
+  const o = S.project.out, bl = (60 / o.bpm) * 4;
+  setLoopAll({ t0: S.loopAll.t0, t1: Math.min(o.duration, S.loopAll.t0 + +$("#mLoopLen").value * bl) });
+};
 $("#mRegrid").onclick = () => { P.stop(true); showGrid(); };
 $("#mRender").onclick = async () => {
   const r = await api("POST", `/api/projects/${S.project.id}/render`, { lanes: S.lanes });
@@ -609,6 +703,7 @@ function selectLane(n) {
     $("#dPlaySel").onclick = async () => {
       if (S.looping) { S.looping = false; P.setLoop(null); }
       else {
+        if (S.loopAll) { S.loopAll = null; $("#mLoop").classList.remove("looping"); $("#mLoop").textContent = "⟳ Loop"; }
         S.looping = true; P.setLoop([r.t0, r.t1], r.lane);
         const t = P.now();
         if (!P.playing || t < r.t0 || t >= r.t1) await P.seek(r.t0);
@@ -629,12 +724,25 @@ const barStart = (t) => { const o = S.project.out, bl = (60 / o.bpm) * 4; return
 const rangeBeats = (r) => (r.t1 - r.t0) / (60 / S.project.out.bpm);
 const barPos = (t) => { const o = S.project.out, per = 60 / o.bpm, b = Math.floor((t - o.bar1) / per + 1e-6); return `bar ${Math.floor(b / 4) + 1}.${((b % 4) + 4) % 4 + 1}`; };
 function rangeText(r) {
-  const beats = rangeBeats(r), secs = r.t1 - r.t0;
+  const beats = +rangeBeats(r).toFixed(3), secs = r.t1 - r.t0;
   const mm = Math.floor(secs / 60), ss = (secs - mm * 60).toFixed(2).padStart(5, "0");
   return `${(beats / 4).toFixed(beats % 4 ? 2 : 1)} Bars · ${+beats.toFixed(2)} Beats · ${String(mm).padStart(2, "0")}:${ss}`;
 }
+function drawLoopBand() {
+  let band = $("#loopBand");
+  const lanesEl = $("#lanes");
+  if (!S.loopAll || S.screen !== "main") { if (band) band.remove(); return; }
+  if (!band) { band = document.createElement("div"); band.id = "loopBand"; lanesEl.appendChild(band); }
+  const laneW = lanesEl.clientWidth - 200, span = mainSpan();
+  const l = ((S.loopAll.t0 - S.main.view0) / span) * laneW, r = ((S.loopAll.t1 - S.main.view0) / span) * laneW;
+  band.style.left = `${200 + Math.max(0, l)}px`;
+  band.style.width = `${Math.max(0, Math.min(laneW, r) - Math.max(0, l))}px`;
+  band.style.height = `${lanesEl.scrollHeight}px`;
+  band.style.display = r < 0 || l > laneW ? "none" : "block";
+}
 function setRange(r) {
   S.range = r && r.t1 - r.t0 > 0.005 ? r : null;
+  if (S.loopAll && S.range) setLoopAll({ t0: S.range.t0, t1: S.range.t1 });
   if (S.looping) {
     if (S.range) P.setLoop([S.range.t0, S.range.t1], S.range.lane);
     else { S.looping = false; P.setLoop(null); }
@@ -718,6 +826,7 @@ requestAnimationFrame(tick);
 document.addEventListener("keydown", async (e) => {
   if (e.target.matches("input[type=number], input[type=text]")) return;
   if (e.code === "Escape" && S.screen === "main" && S.range) { setRange(null); return; }
+  if (e.code === "KeyL" && S.screen === "main" && !e.metaKey && !e.ctrlKey) { $("#mLoop").click(); return; }
   if ((e.code === "Delete" || e.code === "Backspace") && S.screen === "main" && S.selClip && !SM.open) { e.preventDefault(); removeClip(S.selClip); return; }
   if (e.code === "Space" && S.screen !== "home") {
     e.preventDefault();
@@ -1010,10 +1119,7 @@ function drawSampleWave() {
   ctx.font = "700 10px JetBrains Mono, Menlo, monospace";
   ctx.fillRect(a, 0, 14, 14); ctx.fillRect(b - 14, 0, 14, 14);
   ctx.fillStyle = "#0f1012"; ctx.fillText("S", a + 3, 11); ctx.fillText("E", b - 11, 11);
-  // fades
-  const fi = x(p.fade_in), fo = x(p.fade_out);
-  ctx.strokeStyle = "rgba(95,211,138,.8)"; ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.moveTo(a, h); ctx.lineTo(a + fi, 16); ctx.moveTo(b, h); ctx.lineTo(b - fo, 16); ctx.stroke();
+  drawEnvelope(ctx, a, b, h, p);
   // slices that point at this sample
   ctx.setLineDash([3, 3]); ctx.strokeStyle = "#ffd38a";
   SM.pads.forEach((pd, i) => {
@@ -1024,6 +1130,77 @@ function drawSampleWave() {
   });
   ctx.setLineDash([]);
   if (p.reverse) { ctx.fillStyle = "#ffb36b"; ctx.fillText("◀ REVERSED", w - 90, h - 6); }
+}
+
+// envelope + fades as a volume curve over the S..E region; the waveform is squeezed and
+// dimmed wherever the envelope turns it down, so you see what's left of the hit
+function envelopePoints(p) {
+  const L = Math.max(0.001, (SM.data && SM.data.rendered_seconds) || sDur());
+  if (p.loop) return [[0, 1], [1, 1]];
+  const A = Math.min(p.attack, L), D = Math.min(p.decay, Math.max(0, L - A)), S = Math.max(0, Math.min(1, p.sustain));
+  const R = Math.min(p.release, L);
+  const pts = [[0, A > 0 ? 0 : 1], [A / L, 1]];
+  if (D > 0) pts.push([(A + D) / L, S]); else pts.push([A / L, S]);
+  if (R > 0) { pts.push([Math.max((A + D) / L, 1 - R / L), S]); pts.push([1, 0]); }
+  else pts.push([1, S]);
+  // fold the short fades in at the very ends
+  const fi = Math.min(p.fade_in, L) / L, fo = Math.min(p.fade_out, L) / L;
+  const gain = (f) => {
+    let g = 1;
+    for (let i = 1; i < pts.length; i++) {
+      const [f0, g0] = pts[i - 1], [f1, g1] = pts[i];
+      if (f <= f1 || i === pts.length - 1) { g = f1 > f0 ? g0 + ((Math.min(f, f1) - f0) / (f1 - f0)) * (g1 - g0) : g1; break; }
+    }
+    if (fi > 0 && f < fi) g *= f / fi;
+    if (fo > 0 && f > 1 - fo) g *= (1 - f) / fo;
+    return Math.max(0, Math.min(1, g));
+  };
+  return { pts, gain };
+}
+function drawEnvelope(ctx, a, b, h, p) {
+  if (b - a < 4) return;
+  const top = 18, half = (h - top) / 2, mid = top + half;
+  const env = envelopePoints(p);
+  if (Array.isArray(env)) {   // loop: envelope is bypassed
+    ctx.fillStyle = "rgba(255,179,107,.9)"; ctx.font = "600 10px Inter, -apple-system, sans-serif";
+    ctx.fillText("envelope off while looping", a + 8, h - 8);
+    return;
+  }
+  const xs = (f) => (p.reverse ? b - f * (b - a) : a + f * (b - a));
+  const steps = Math.max(2, Math.round(b - a));
+  const curve = [];
+  for (let i = 0; i <= steps; i++) { const f = i / steps; curve.push([xs(f), env.gain(f)]); }
+  // squeeze: darken above and below the envelope
+  ctx.fillStyle = "rgba(0,0,0,.66)";
+  ctx.beginPath(); ctx.moveTo(curve[0][0], top);
+  for (const [x, g] of curve) ctx.lineTo(x, mid - g * half);
+  ctx.lineTo(curve[curve.length - 1][0], top); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(curve[0][0], h);
+  for (const [x, g] of curve) ctx.lineTo(x, mid + g * half);
+  ctx.lineTo(curve[curve.length - 1][0], h); ctx.closePath(); ctx.fill();
+  // the curve itself
+  ctx.strokeStyle = "#ff9a4a"; ctx.lineWidth = 2; ctx.beginPath();
+  curve.forEach(([x, g], i) => (i ? ctx.lineTo(x, mid - g * half) : ctx.moveTo(x, mid - g * half)));
+  ctx.stroke();
+  ctx.strokeStyle = "rgba(255,154,74,.35)"; ctx.lineWidth = 1; ctx.beginPath();
+  curve.forEach(([x, g], i) => (i ? ctx.lineTo(x, mid + g * half) : ctx.moveTo(x, mid + g * half)));
+  ctx.stroke();
+  // A / D / S / R corner dots with labels
+  ctx.font = "700 9px JetBrains Mono, Menlo, monospace";
+  const labels = [];
+  if (p.attack > 0) labels.push(["A", env.pts[1][0], 1]);
+  if (p.decay > 0) labels.push(["D", env.pts[2][0], env.pts[2][1]]);
+  if (p.release > 0) labels.push(["R", env.pts[env.pts.length - 2][0], env.pts[env.pts.length - 2][1]]);
+  for (const [t, f, g] of labels) {
+    const x = xs(f), y = mid - g * half;
+    ctx.fillStyle = "#ff9a4a"; ctx.beginPath(); ctx.arc(x, y, 3.5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillText(t, x + 5, Math.max(top + 10, y - 5));
+  }
+  if (p.sustain < 1 && p.decay > 0) {
+    const y = mid - p.sustain * half;
+    const f0 = env.pts[2][0], f1 = env.pts[env.pts.length - 2][0];
+    ctx.fillStyle = "#ff9a4a"; ctx.fillText(`S ${Math.round(p.sustain * 100)}%`, xs((f0 + Math.max(f0, f1)) / 2) - 14, y - 6);
+  }
 }
 
 // the song grid inside the grab: red bars, blue beats, faint 16ths

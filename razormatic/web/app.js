@@ -60,7 +60,14 @@ const P = {
     return t;
   },
   setLoop(r, lane) {
+    const was = this.loopR;
     this.loopR = r ? [r[0], r[1]] : null;
+    this.loopWas = !!was;
+    if (this.fallback && r && was && this.playing) {
+      // keep the same place in the loop when it moves or shrinks
+      const au = $("#fallbackAudio"), t = au.currentTime, len = r[1] - r[0];
+      if (t < r[0] || t >= r[1]) au.currentTime = r[0] + (((t - was[0]) % len) + len) % len;
+    }
     if (!this.fallback) api("POST", "/api/player", { loop: this.loopR, audition: r ? lane || null : null }).then((st) => { if (this.playing) { this.p0 = st.pos; this.t0 = performance.now(); } }).catch(() => {});
   },
   async play() {
@@ -506,17 +513,22 @@ async function showMain() {
   drawMain();
 }
 
+let rulerReady = false;
 function buildLanes(names) {
+  if (!rulerReady) { attachRulerLoop(); rulerReady = true; }
   const box = $("#lanes"); box.innerHTML = "";
   for (const n of names) {
     const el = document.createElement("div");
     el.className = "lane"; el.dataset.lane = n;
     el.innerHTML = `<div class="head"><div class="nm"><span class="sw" style="background:${LANE_COLORS[n] || "#888"}"></span>${n === "mix" ? "Full track" : n[0].toUpperCase() + n.slice(1)}<span class="dim" style="font-weight:400;font-size:10px">${n === "mix" ? "" : n === "samples" ? "SAMPLER" : "STEM"}</span></div>
+      <button class="fold" title="Minimize / expand this lane (click LANES to do all)">▾</button>
       <div class="ctl"><button class="ms mute">M</button><button class="ms solo">S</button><input class="vol" type="range" min="-24" max="6" step="0.5" value="0" title="gain dB · double-click resets"><span class="mono dim gv">0 dB</span></div>
       <div class="eq">${["low", "mid", "high"].map((b) => `<label title="${b} · double-click resets · all the way down kills it"><span>${b === "low" ? "LO" : b === "mid" ? "MID" : "HI"}</span><input type="range" min="-24" max="6" step="0.5" value="0" data-eq="eq_${b}"><em class="mono">0</em></label>`).join("")}</div></div>
       <div class="canvaswrap"></div>`;
     box.appendChild(el);
     const st = S.lanes[n];
+    if (S.folded && S.folded[n]) el.classList.add("folded");
+    el.querySelector(".fold").onclick = (e) => { e.stopPropagation(); foldLane(n, !el.classList.contains("folded")); };
     el.querySelector(".head").onclick = (e) => { if (e.target.closest("button,input")) return; selectLane(n); };
     el.querySelector(".mute").onclick = () => { st.mute = !st.mute; laneChanged(n); };
     el.querySelector(".solo").onclick = () => { st.solo = !st.solo; laneChanged(n); };
@@ -534,6 +546,18 @@ function buildLanes(names) {
   const head = document.createElement("div"); head.className = "playhead"; head.id = "mHead"; box.appendChild(head);
 }
 
+function foldAll() {
+  const names = Object.keys(S.lanes), anyOpen = names.some((n) => !(S.folded && S.folded[n]));
+  names.forEach((n) => foldLane(n, anyOpen));
+}
+function foldLane(n, on) {
+  S.folded = S.folded || {};
+  S.folded[n] = on;
+  const el = $(`.lane[data-lane="${n}"]`);
+  el.classList.toggle("folded", on);
+  el.querySelector(".fold").textContent = on ? "▸" : "▾";
+  requestAnimationFrame(drawMain);
+}
 function laneChanged(n) {
   const st = S.lanes[n];
   P.lane(n, st);
@@ -572,8 +596,9 @@ function drawMain() {
   // ruler
   const { ctx, w, h } = fit($("#mRuler"));
   ctx.fillStyle = "#17181b"; ctx.fillRect(0, 0, w, h);
-  if (S.loopAll) {
-    const lx0 = ((S.loopAll.t0 - t0) / span) * w, lx1 = ((S.loopAll.t1 - t0) / span) * w;
+  const LR = loopRegion();
+  if (LR) {
+    const lx0 = ((LR.t0 - t0) / span) * w, lx1 = ((LR.t1 - t0) / span) * w;
     ctx.fillStyle = "rgba(255,122,46,.85)"; ctx.fillRect(lx0, 0, lx1 - lx0, 6);
     ctx.fillStyle = "rgba(255,122,46,.25)"; ctx.fillRect(lx0, 6, lx1 - lx0, h - 6);
   }
@@ -664,6 +689,7 @@ $("#mLoopLen").onchange = () => {
   const o = S.project.out, bl = (60 / o.bpm) * 4;
   setLoopAll({ t0: S.loopAll.t0, t1: Math.min(o.duration, S.loopAll.t0 + +$("#mLoopLen").value * bl) });
 };
+$("#lanesHead").onclick = () => foldAll();
 $("#mRegrid").onclick = () => { P.stop(true); showGrid(); };
 $("#mRender").onclick = async () => {
   const r = await api("POST", `/api/projects/${S.project.id}/render`, { lanes: S.lanes });
@@ -684,7 +710,7 @@ function selectLane(n) {
   const st = S.lanes[n], o = S.project.out, r = S.range && S.range.lane === n ? S.range : null;
   $("#dTitle").textContent = n === "mix" ? "FULL TRACK" : `STEM · ${n.toUpperCase()}`;
   $("#dSub").textContent = r ? "selection" : "drag on the lane to select · alt-drag ignores the grid";
-  const pads = [1, 2, 4, 8, 16, 32, 64, 128].map((b) => `<button class="bsel${r && Math.abs(rangeBeats(r) - b) < 0.01 ? " on" : ""}" data-beats="${b}"><b>${b}</b><span>BEAT</span></button>`).join("");
+  const pads = [0.25, 0.5, 1, 2, 4, 8, 16, 32].map((b) => `<button class="bsel${r && Math.abs(rangeBeats(r) - b) < 0.01 ? " on" : ""}" data-beats="${b}"><b>${b === 0.25 ? "1/4" : b === 0.5 ? "1/2" : b}</b><span>BEAT</span></button>`).join("");
   $("#dBody").innerHTML = `
     <div class="col"><span class="k">SELECTION</span>${r ? `<span class="mono big2">${rangeText(r)}</span><span class="mono dim">from ${barPos(r.t0)}</span>` : `<span class="dim">none yet</span>`}</div>
     <div class="col"><span class="k">BEAT SELECT · from ${r ? "the selection" : "the playhead"}</span><div class="bselgrid">${pads}</div></div>
@@ -728,6 +754,56 @@ function rangeText(r) {
   const mm = Math.floor(secs / 60), ss = (secs - mm * 60).toFixed(2).padStart(5, "0");
   return `${(beats / 4).toFixed(beats % 4 ? 2 : 1)} Bars · ${+beats.toFixed(2)} Beats · ${String(mm).padStart(2, "0")}:${ss}`;
 }
+// shift the active loop (and the selection it follows) by dt seconds
+function loopRegion() {
+  if (S.looping && S.range) return S.range;
+  return S.loopAll;
+}
+function moveLoopTo(t0, t1) {
+  const o = S.project.out, len = t1 - t0;
+  t0 = Math.max(0, Math.min(o.duration - len, t0)); t1 = t0 + len;
+  if (S.range && (S.looping || S.loopAll)) setRange({ lane: S.range.lane, t0, t1 });
+  else if (S.loopAll) setLoopAll({ t0, t1 });
+}
+function attachRulerLoop() {
+  const wrap = $("#mRuler").parentElement;
+  const tAt = (x) => { const r = wrap.getBoundingClientRect(); return S.main.view0 + ((x - r.left) / r.width) * mainSpan(); };
+  const pxPer = () => wrap.getBoundingClientRect().width / mainSpan();
+  wrap.addEventListener("mousemove", (e) => {
+    const L = loopRegion();
+    if (!L) { wrap.style.cursor = "pointer"; return; }
+    const t = tAt(e.clientX), edge = 6 / pxPer();
+    wrap.style.cursor = Math.abs(t - L.t0) < edge || Math.abs(t - L.t1) < edge ? "ew-resize" : t > L.t0 && t < L.t1 ? "grab" : "pointer";
+  });
+  wrap.addEventListener("mousedown", (e) => {
+    if (e.button !== 0 || !S.project) return;
+    const L = loopRegion(), t = tAt(e.clientX), edge = 6 / pxPer();
+    if (!L || t < L.t0 - edge || t > L.t1 + edge) {      // outside a loop: click to move the playhead
+      const up = (ev) => { window.removeEventListener("mouseup", up); P.seek(tAt(ev.clientX)); };
+      window.addEventListener("mouseup", up); return;
+    }
+    e.preventDefault();
+    const mode = Math.abs(t - L.t0) < edge ? "start" : Math.abs(t - L.t1) < edge ? "end" : "move";
+    const a0 = L.t0, a1 = L.t1, step = (60 / S.project.out.bpm) * (S.quant || 1);
+    let last = 0, pending = null;
+    const move = (ev, force) => {
+      if (!force && performance.now() - last < 40) { pending = ev; return; }
+      last = performance.now(); pending = null;
+      const dt = tAt(ev.clientX) - t, q = ev.altKey ? 0 : step;
+      const snap = (v) => (q ? Math.round(v / q) * q : v);
+      if (mode === "move") moveLoopTo(a0 + snap(dt), a1 + snap(dt));
+      else if (mode === "start") { const n0 = Math.min(a1 - step / 4, a0 + snap(dt)); moveLoopTo(n0, a1); }
+      else { const n1 = Math.max(a0 + step / 4, a1 + snap(dt)); moveLoopTo(a0, n1); }
+    };
+    const up = (ev) => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); move(ev, true); };
+    window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
+  });
+}
+
+function lanesHeight() {
+  const ls = $$(".lane"), last = ls[ls.length - 1];
+  return last ? last.offsetTop + last.offsetHeight : 0;
+}
 function drawLoopBand() {
   let band = $("#loopBand");
   const lanesEl = $("#lanes");
@@ -737,7 +813,7 @@ function drawLoopBand() {
   const l = ((S.loopAll.t0 - S.main.view0) / span) * laneW, r = ((S.loopAll.t1 - S.main.view0) / span) * laneW;
   band.style.left = `${200 + Math.max(0, l)}px`;
   band.style.width = `${Math.max(0, Math.min(laneW, r) - Math.max(0, l))}px`;
-  band.style.height = `${lanesEl.scrollHeight}px`;
+  band.style.height = `${lanesHeight()}px`;
   band.style.display = r < 0 || l > laneW ? "none" : "block";
 }
 function setRange(r) {
@@ -811,22 +887,34 @@ function tick() {
     if (head) {
       const laneW = lanesEl.clientWidth - 200;
       head.style.left = `${200 + ((t - S.main.view0) / span) * laneW}px`;
-      head.style.height = `${lanesEl.scrollHeight}px`;
+      head.style.height = `${lanesHeight()}px`;
     }
     $("#mOvHead").style.left = `${(t / o.duration) * 100}%`;
     const per = 60 / o.bpm, beat = Math.floor((t - o.bar1) / per);
     $("#mPos").textContent = `${Math.floor(beat / 4) + 1}.${((beat % 4) + 4) % 4 + 1}`;
   }
   if (P.fallback && P.playing && $("#fallbackAudio").paused) { P.playing = false; updatePlayButtons(); }
-  if (P.fallback && P.loopR && P.playing) { const au = $("#fallbackAudio"); if (au.currentTime >= P.loopR[1] && au.currentTime < P.loopR[1] + 0.5) au.currentTime = P.loopR[0]; }
+  if (P.fallback && P.loopR && P.playing) {
+    const au = $("#fallbackAudio"), [a, b] = P.loopR, t = au.currentTime;
+    if (t >= b || (P.loopWas && t < a)) au.currentTime = a + ((t - a) % (b - a) + (b - a)) % (b - a);
+  }
   requestAnimationFrame(tick);
 }
 requestAnimationFrame(tick);
 
 document.addEventListener("keydown", async (e) => {
   if (e.target.matches("input[type=number], input[type=text]")) return;
+  if (e.code === "Escape" && SM.open && SM.sel) { SM.sel = null; drawSampleWave(); showSel(); return; }
   if (e.code === "Escape" && S.screen === "main" && S.range) { setRange(null); return; }
   if (e.code === "KeyL" && S.screen === "main" && !e.metaKey && !e.ctrlKey) { $("#mLoop").click(); return; }
+  if ((e.code === "ArrowLeft" || e.code === "ArrowRight") && S.screen === "main" && loopRegion()) {
+    // beat jump the loop: by its own length, or one beat with shift
+    e.preventDefault();
+    const L = loopRegion(), dir = e.code === "ArrowRight" ? 1 : -1;
+    const by = e.shiftKey ? 60 / S.project.out.bpm : L.t1 - L.t0;
+    moveLoopTo(L.t0 + dir * by, L.t1 + dir * by);
+    return;
+  }
   if ((e.code === "Delete" || e.code === "Backspace") && S.screen === "main" && S.selClip && !SM.open) { e.preventDefault(); removeClip(S.selClip); return; }
   if (e.code === "Space" && S.screen !== "home") {
     e.preventDefault();
@@ -937,12 +1025,19 @@ function attachClipLane(wrap) {
   wrap.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("text/x-sid")) { e.preventDefault(); e.stopPropagation(); wrap.classList.add("dropping"); } });
   wrap.addEventListener("dragleave", () => wrap.classList.remove("dropping"));
   wrap.addEventListener("drop", async (e) => {
-    const sid = e.dataTransfer.getData("text/x-sid");
+    let sid = e.dataTransfer.getData("text/x-sid");
     wrap.classList.remove("dropping");
     if (!sid) return;
     e.preventDefault(); e.stopPropagation();
     const rect = wrap.getBoundingClientRect(), span = mainSpan();
     const t = snapT(S.main.view0 + ((e.clientX - rect.left) / rect.width) * span, e.altKey);
+    if (sid.startsWith("sel:")) {
+      const [, src, a, b] = sid.split(":");
+      const d = await api("POST", `/api/projects/${S.project.id}/samples/${src}/extract`, { a: +a, b: +b });
+      S.clipPeaks[d.sample.id] = { peak: d.rendered_peak, secs: d.rendered_seconds, name: d.sample.name };
+      if (SM.open) { SM.list.unshift(d.sample); renderSampler(); }
+      sid = d.sample.id;
+    }
     await placeClip(sid, t, 1);
   });
 }
@@ -1057,7 +1152,8 @@ async function grabToSampler(r) {
 }
 async function loadSample(sid) {
   const d = await api("GET", `/api/projects/${S.project.id}/samples/${sid}`);
-  SM.sid = sid; SM.data = d; SM.params = Object.assign({}, d.sample.params);
+  SM.sid = sid; SM.data = d; SM.params = Object.assign({}, d.sample.params); SM.sel = null;
+  setTimeout(showSel, 0);
   const i = SM.list.findIndex((x) => x.id === sid);
   if (i >= 0) SM.list[i] = d.sample; else SM.list.unshift(d.sample);
   SPlay.stop(); SPlay.setLoop(!!SM.params.loop); $("#sLoop").checked = !!SM.params.loop;
@@ -1120,6 +1216,11 @@ function drawSampleWave() {
   ctx.fillRect(a, 0, 14, 14); ctx.fillRect(b - 14, 0, 14, 14);
   ctx.fillStyle = "#0f1012"; ctx.fillText("S", a + 3, 11); ctx.fillText("E", b - 11, 11);
   drawEnvelope(ctx, a, b, h, p);
+  if (SM.sel) {
+    const sa = x(SM.sel.a), sb = x(SM.sel.b);
+    ctx.fillStyle = "rgba(59,130,246,.22)"; ctx.fillRect(sa, 0, sb - sa, h);
+    ctx.fillStyle = "#3b82f6"; ctx.fillRect(sa, 0, 2, h); ctx.fillRect(sb - 2, 0, 2, h);
+  }
   // slices that point at this sample
   ctx.setLineDash([3, 3]); ctx.strokeStyle = "#ffd38a";
   SM.pads.forEach((pd, i) => {
@@ -1291,8 +1392,23 @@ $$("[data-slice]").forEach((b) => (b.onclick = async () => {
   SM.pads = r.pads; renderPads(); drawSampleWave();
   $("#sKitMsg").textContent = `${r.pads.filter(Boolean).length} slices on the pads`;
 }));
+$("#sCut").onclick = async () => {
+  if (!SM.data || !SM.sel) return;
+  const d = await cutSelection();
+  SM.list.unshift(d.sample);
+  await loadSample(d.sample.id);
+  $("#sKitMsg").textContent = `New sample: ${d.sample.name}`;
+};
 $("#sPlace").onclick = async () => {
   if (!SM.data) return;
+  if (SM.sel) {
+    const d = await cutSelection();
+    SM.list.unshift(d.sample); renderSampler();
+    const at = S.range ? S.range.t0 : Math.max(0, barStart(P.now()));
+    await placeClip(d.sample.id, at, 1);
+    $("#sKitMsg").textContent = `Placed the selection at ${barPos(at)}`;
+    return;
+  }
   clearTimeout(SM.saveT);
   const d = await api("PATCH", `/api/projects/${S.project.id}/samples/${SM.sid}`, { params: SM.params });
   S.clipPeaks[SM.sid] = { peak: d.rendered_peak, secs: d.rendered_seconds, name: d.sample.name };
@@ -1342,10 +1458,33 @@ function renderPads() {
 
 // drag start / end handles on the sample waveform
 $("#sWrap").addEventListener("mousedown", (e) => {
-  if (!SM.data) return;
+  if (!SM.data || e.button !== 0 || e.target.id === "sSel") return;
   const rect = e.currentTarget.getBoundingClientRect(), dur = sDur();
   const tAt = (cx) => Math.max(0, Math.min(dur, ((cx - rect.left) / rect.width) * dur));
   const p = sp(), t = tAt(e.clientX), a = p.start || 0, b = p.end || dur;
+  const pxOf = (tt) => rect.left + (tt / dur) * rect.width;
+  const nearHandle = Math.abs(e.clientX - pxOf(a)) < 10 || Math.abs(e.clientX - pxOf(b)) < 10;
+  if (!nearHandle) {
+    // drag across the waveform to select part of it
+    const s0 = snapSample(t, e.altKey);
+    let moved = false;
+    SM.selecting = true;
+    const mv = (ev) => {
+      if (!moved && Math.abs(ev.clientX - e.clientX) < 4) return;
+      moved = true;
+      const s1 = snapSample(tAt(ev.clientX), ev.altKey || e.altKey);
+      SM.sel = { a: Math.min(s0, s1), b: Math.max(s0, s1) };
+      drawSampleWave(); showSel();
+    };
+    const upSel = () => {
+      window.removeEventListener("mousemove", mv); window.removeEventListener("mouseup", upSel);
+      SM.selecting = false;
+      if (!moved || !SM.sel || SM.sel.b - SM.sel.a < 0.01) { SM.sel = null; drawSampleWave(); }
+      showSel();
+    };
+    window.addEventListener("mousemove", mv); window.addEventListener("mouseup", upSel);
+    return;
+  }
   const which = Math.abs(t - a) <= Math.abs(t - b) ? "start" : "end";
   const move = (ev) => {
     const v = Math.max(0, Math.min(dur, snapSample(tAt(ev.clientX), ev.altKey || e.altKey)));
@@ -1357,6 +1496,41 @@ $("#sWrap").addEventListener("mousedown", (e) => {
   const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); setP({}); };
   window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
 });
+
+$("#sWrap").addEventListener("mousemove", (e) => {
+  if (!SM.data) return;
+  const rect = e.currentTarget.getBoundingClientRect(), dur = sDur(), p = sp();
+  const pxOf = (tt) => rect.left + (tt / dur) * rect.width;
+  const near = Math.abs(e.clientX - pxOf(p.start || 0)) < 10 || Math.abs(e.clientX - pxOf(p.end || dur)) < 10;
+  e.currentTarget.style.cursor = near ? "ew-resize" : "text";
+});
+
+// the selection box: draggable up onto the Samples lane
+function showSel() {
+  let box = $("#sSel");
+  const wrap = $("#sWrap"), dur = sDur();
+  const sel = SM.data && SM.sel;
+  $("#sPlace").textContent = sel ? "Place selection on lane" : "Place on lane";
+  $("#sCut").disabled = !sel;
+  if (!sel) { if (box) box.remove(); return; }
+  if (!box) {
+    box = document.createElement("div"); box.id = "sSel"; box.draggable = true;
+    box.title = "Drag onto the Samples lane";
+    box.ondragstart = (ev) => { ev.dataTransfer.setData("text/x-sid", `sel:${SM.sid}:${SM.sel.a}:${SM.sel.b}`); ev.dataTransfer.effectAllowed = "copy"; };
+    wrap.appendChild(box);
+  }
+  const per = 60 / S.project.out.bpm, beats = (sel.b - sel.a) / per;
+  const whole = Math.abs(beats * 4 - Math.round(beats * 4)) < 0.02;
+  box.style.left = `${(sel.a / dur) * 100}%`; box.style.width = `${((sel.b - sel.a) / dur) * 100}%`;
+  box.style.pointerEvents = SM.selecting ? "none" : "auto";   // don't grab it while still selecting
+  const bn = whole ? +beats.toFixed(2) : +beats.toFixed(2);
+  box.innerHTML = `<span>${bn} beat${bn === 1 ? "" : "s"}<br>⇡ drag to lane</span>`;
+}
+async function cutSelection() {
+  const d = await api("POST", `/api/projects/${S.project.id}/samples/${SM.sid}/extract`, { a: SM.sel.a, b: SM.sel.b });
+  S.clipPeaks[d.sample.id] = { peak: d.rendered_peak, secs: d.rendered_seconds, name: d.sample.name };
+  return d;
+}
 
 // sample playhead
 setInterval(() => {

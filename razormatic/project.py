@@ -67,6 +67,21 @@ class SamplerMixin:
         self.save()
         return s
 
+    def extract(self, sid: str, a: float, b: float) -> dict:
+        """A new sample from part of an existing one (a, b in seconds inside the grab).
+
+        It's grabbed fresh from the same lane, so it's full quality, and it keeps the
+        original's sound settings (pitch, mode, tone, envelope) but not its trim.
+        """
+        src = self.samples()[sid]
+        a, b = sorted((max(0.0, float(a)), min(float(b), src["duration"])))
+        new = self.grab(src["lane"], src["t0"] + a, src["t0"] + b)
+        new["params"] = {k: v for k, v in src["params"].items() if k not in ("start", "end")}
+        new["name"] = f"{src['name']} cut"
+        new["from"] = sid
+        self.save()
+        return new
+
     def sample_raw(self, sid: str) -> np.ndarray:
         if sid not in self.samples():
             raise KeyError(sid)

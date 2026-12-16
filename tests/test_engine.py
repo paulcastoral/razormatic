@@ -141,3 +141,25 @@ def test_player_audition_plays_only_one_lane():
     assert np.allclose(out[:, 0], 0.3)                    # back to the full mix
     p.set_lane_audio("c", np.full((88200, 2), 0.05, np.float32))
     assert p.length == 88200 and "c" in p.lanes           # samples lane swapped in live
+
+
+def test_loop_survives_shorten_and_move():
+    import threading
+    from razormatic.player import _click
+    p = Player.__new__(Player)
+    p.lock = threading.Lock(); p.sr = 1000; p.state = {}; p.click = False; p.playing = True
+    p.eqz = {}; p.loop = None; p.audition = None; p.grid = (120.0, 0.0)
+    p._hi, p._lo = _click(1000, 1600), _click(1000, 1000)
+    p.lanes = {"a": np.stack([np.arange(9000, dtype=np.float32) / 10000] * 2, axis=1)}; p.length = 9000
+    p.pos = 1000
+    p.set(loop=[1.0, 5.0])
+    p._cb(np.zeros((2500, 2), np.float32), 2500, None, None)   # playhead now at 3.5 s
+    p.set(loop=[1.0, 2.0])                                     # shorten past the playhead
+    assert 1000 <= p.pos < 2000                                # folded back in, still looping
+    out = np.zeros((2500, 2), np.float32)
+    p._cb(out, 2500, None, None)
+    v = np.round(out[:, 0] * 10000)
+    assert v.max() < 2000 and v.min() >= 1000
+    before = (p.pos - 1000) % 1000
+    p.set(loop=[3.0, 4.0])                                     # move it: same place in the loop
+    assert p.pos == 3000 + before

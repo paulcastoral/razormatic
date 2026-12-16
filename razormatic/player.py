@@ -88,7 +88,18 @@ class Player:
             if "loop" in kw:
                 lp = kw["loop"]
                 if lp and float(lp[1]) - float(lp[0]) > 0.01:
-                    self.loop = (int(float(lp[0]) * self.sr), int(min(float(lp[1]) * self.sr, self.length)))
+                    new = (int(float(lp[0]) * self.sr), int(min(float(lp[1]) * self.sr, self.length)))
+                    old = self.loop
+                    # keep looping when the loop is shortened or moved: if the playhead was
+                    # inside the old loop (or is past the new end), fold it into the new one
+                    length = new[1] - new[0]
+                    inside_old = old and old[0] <= self.pos < old[1] + 4096
+                    if inside_old and not (new[0] <= self.pos < new[1]):
+                        # same place in the bar, inside the new loop, so it stays in time
+                        self.pos = new[0] + (self.pos - old[0]) % length
+                    elif not old and new[0] <= self.pos and self.pos >= new[1]:
+                        self.pos = new[0] + (self.pos - new[0]) % length
+                    self.loop = new
                 else:
                     self.loop = None
             if "audition" in kw:

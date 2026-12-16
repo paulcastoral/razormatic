@@ -118,7 +118,7 @@
     <div class="lanehead dim">OVERVIEW</div>
     <div class="canvaswrap ov" id="mOvWrap"><div class="viewbox" id="mViewBox"></div><div class="playhead" id="mOvHead"></div></div>
   </div>
-  <div class="ruler"><div class="lanehead dim">LANES</div><div class="canvaswrap rul"><canvas id="mRuler"></canvas></div></div>
+  <div class="ruler"><div class="lanehead dim" id="lanesHead" title="Minimize / expand all lanes" style="cursor:pointer">LANES ▾</div><div class="canvaswrap rul"><canvas id="mRuler"></canvas></div></div>
   <div id="lanes" class="lanes"></div>
   <div class="detail" id="detail">
     <div class="dhead"><b id="dTitle">Click a lane</b><span id="dSub" class="dim"></span></div>
@@ -148,7 +148,8 @@
           <button class="btn" data-slice="8">1/8</button>
           <button class="btn" data-slice="16">1/16</button>
           <div class="spacer"></div>
-          <button class="btn accent" id="sPlace" title="At the selection (filling it, for loops) or at the start of the current bar">Place on lane</button>
+          <button class="btn accent" id="sPlace" title="Drag across the waveform to select part of it first, or place the whole sample">Place on lane</button>
+          <button class="btn" id="sCut" disabled title="Make the selection its own sample">Cut to new sample</button>
           <button class="btn" id="sBank">Save to bank</button>
         </div>
       </div>

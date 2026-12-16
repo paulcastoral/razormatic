@@ -185,6 +185,17 @@ def delete_sample(pid: str, sid: str):
     return {"ok": True, "pads": p.pads(), "clips": p.clips()}
 
 
+@app.post("/api/projects/{pid}/samples/{sid}/extract")
+def extract(pid: str, sid: str, body: dict):
+    p = get(pid)
+    _sample_or_404(p, sid)
+    try:
+        s = p.extract(sid, body["a"], body["b"])
+    except (KeyError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    return p.preview(s["id"])
+
+
 @app.post("/api/projects/{pid}/samples/{sid}/bank")
 def to_bank(pid: str, sid: str):
     p = get(pid)

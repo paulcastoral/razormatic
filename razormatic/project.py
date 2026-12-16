@@ -16,6 +16,7 @@ from .analyze import analyze
 from . import sampler as smp
 from . import steps as steps_mod
 from . import deepsep
+from . import pads as pads_mod
 from . import sections as sections_mod
 from . import export as export_mod
 from .warp import warp_to_grid
@@ -194,9 +195,52 @@ class SamplerMixin:
             pads[i] = None
         else:
             s = self.samples()[sid]
-            pads[i] = {"sid": sid, "params": dict(s["params"]), "name": s["name"]}
+            beat = 60.0 / self.meta.get("out", {}).get("bpm", 120.0)
+            role, _ = pads_mod.classify(s, self.rendered_sample(sid), audio.SR, beat)
+            pads[i] = {"sid": sid, "params": dict(s["params"]), "name": s["name"], "role": role, **pads_mod.settings(i, role)}
         self.save()
         return pads
+
+    def auto_layout(self) -> dict:
+        """Lay this song's samples (and what's on the pads now) out the DJS-1000 way."""
+        o = self.meta.get("out", {})
+        beat = 60.0 / o.get("bpm", 120.0)
+        cands, seen = [], set()
+        for pad in self.pads():                                       # pads first: slices you made
+            if pad and pad["sid"] in self.samples():
+                cands.append({"sid": pad["sid"], "params": dict(pad["params"]), "name": pad["name"]})
+        for s in sorted(self.samples().values(), key=lambda s: -s.get("created", 0)):
+            cands.append({"sid": s["id"], "params": dict(s["params"]), "name": s["name"]})
+        out = []
+        for c in cands[:80]:
+            key = (c["sid"], json.dumps({k: c["params"].get(k) for k in ("start", "end")}, sort_keys=True))
+            if key in seen:
+                continue
+            seen.add(key)
+            s = self.samples()[c["sid"]]
+            x = self.rendered_sample(c["sid"], {**s["params"], **c["params"]})
+            if not len(x) or len(x) / audio.SR > smp.DJS_MAX_SECONDS:
+                continue
+            same = (c["name"].strip().lower(), round(len(x) / audio.SR, 2))       # the same sound imported twice
+            if same in seen:
+                continue
+            seen.add(same)
+            role, why = pads_mod.classify({**s, "name": c["name"], "params": c["params"]}, x, audio.SR, beat)
+            out.append({**c, "key": key, "role": role, "why": why})
+        self.meta["pads_prev"] = [dict(p) if p else None for p in self.pads()]
+        laid = pads_mod.layout(out)
+        self.meta["pads"] = [{"sid": c["sid"], "params": c["params"], "name": c["name"], "role": c["role"],
+                              **pads_mod.settings(i, c["role"])} if c else None for i, c in enumerate(laid)]
+        self.save()
+        return {"pads": self.pads(), "placed": sum(1 for c in laid if c), "found": len(out)}
+
+    def undo_layout(self) -> list:
+        prev = self.meta.pop("pads_prev", None)
+        if prev is None:
+            raise ValueError("Nothing to undo")
+        self.meta["pads"] = prev
+        self.save()
+        return self.pads()
 
     def pad_audio(self, i: int) -> Path:
         pad = self.pads()[i]
@@ -213,11 +257,17 @@ class SamplerMixin:
 
     def export_kit(self, name: str | None = None) -> str:
         pads = []
-        for pad in self.pads():
-            pads.append((pad["name"], smp.render(self.sample_raw(pad["sid"]), pad["params"])) if pad else None)
+        for i, pad in enumerate(self.pads()):
+            if not pad:
+                pads.append(None)
+                continue
+            label = f"{pads_mod.LABEL[pad['role']]} - {pad['name']}" if pad.get("role") in pads_mod.LABEL else pad["name"]
+            sheet = {k: pad.get(k) for k in ("role", "mode", "quantize", "master_tempo", "choke")} if pad.get("mode") else None
+            pads.append((label, smp.render(self.sample_raw(pad["sid"]), pad["params"]), sheet))
         if not any(pads):
             raise ValueError("All 16 pads are empty")
-        return str(smp.export_kit(pads, name or f"{self.meta['name']} kit"))
+        o = self.meta.get("out", {})
+        return str(smp.export_kit(pads, name or f"{self.meta['name']} kit", bpm=o.get("bpm"), key=o.get("key")))
 
     # ---------------------------------------------------------------- samples lane
     def clips(self) -> list:
@@ -393,6 +443,11 @@ class StepsMixin:
         return out
 
 
+# DJ intros and outros: which lanes play, by name
+EDGE_PARTS = {"drums": ["drums"], "drums+bass": ["drums", "bass"], "all": None}
+NOT_GROOVE = {"Intro", "Break", "Outro", "Build", "Bridge", "Pre-chorus"}
+
+
 class EditMixin:
     """Edit mode: delete / cut / copy / paste / repeat whole beats across every lane, with undo."""
     HISTORY = 40
@@ -403,10 +458,13 @@ class EditMixin:
         return o.get("arrangement") or [[0.0, o["src_duration"]]]
 
     def lane_array(self, name: str) -> np.ndarray:
-        return arrange.render(_load_cached(self.lane_files()[name]), self.segs(), audio.SR)
+        return arrange.render(_load_cached(self.lane_files()[name]), self.segs(), audio.SR, name)
 
     def arranged_mix(self) -> np.ndarray:
         """The warped full track as arranged (browser playback when there's no audio device)."""
+        if any(arrange.only(p) for p in self.segs()) and self.meta["out"].get("stems"):
+            lanes = self.lane_arrays()                   # a drums-only intro: add up the stems
+            return sum(lanes.values())
         return arrange.render(_load_cached(self.path("warped.wav")), self.segs(), audio.SR)
 
     def lane_arrays(self) -> dict:
@@ -428,7 +486,8 @@ class EditMixin:
                 "undo": len(self.meta.get("history", [])), "redo": len(self.meta.get("redo", [])),
                 "clipboard": round(cb["len"], 6) if cb else None}
 
-    def edit(self, op: str, a: float | None = None, b: float | None = None, at: float | None = None, times: int = 1) -> dict:
+    def edit(self, op: str, a: float | None = None, b: float | None = None, at: float | None = None, times: int = 1,
+             parts: str = "drums") -> dict:
         o = self.meta["out"]
         beat = 60.0 / o["bpm"]
         bar = 4 * beat
@@ -444,6 +503,8 @@ class EditMixin:
             self._restore(src.pop())
             self.save()
             return self.edit_state()
+        if op in ("intro", "outro"):
+            return self._dj_edge(op, int(times or 16), parts, hist, redo)
         if op in ("delete", "cut", "copy", "repeat"):
             if a is None or b is None:
                 raise ValueError("Select a section first")
@@ -485,6 +546,62 @@ class EditMixin:
         self.meta["clips"], self.meta["steps"] = clips, lanes
         self.save()
         return self.edit_state()
+
+    def groove(self, last: bool):
+        """The first (or last) full-groove section, in seconds of the warped track."""
+        o = self.meta["out"]
+        secs = o.get("sections") or []
+        good = [x for x in secs if x["kind"] not in NOT_GROOVE] or secs
+        if not good:
+            return {"t0": o["bar1"], "t1": o.get("src_duration", o["duration"])}
+        return good[-1] if last else good[0]
+
+    def out_time_of(self, src_t: float) -> float | None:
+        """The last place in the song (output time) where src_t of the warped track plays in full."""
+        acc, best = 0.0, None
+        for p in self.segs():
+            if arrange.only(p) is None and p[0] - 1e-6 <= src_t <= p[0] + p[1] + 1e-6:
+                best = acc + (src_t - p[0])
+            acc += p[1]
+        return best
+
+    def _dj_edge(self, op, bars, parts, hist, redo):
+        """Add a DJ intro (before bar 1) or outro (after the last groove) built from the groove's own stems."""
+        o = self.meta["out"]
+        bar = 240.0 / o["bpm"]
+        bars = max(1, min(64, bars))
+        lanes = EDGE_PARTS.get(parts, ["drums"])
+        if lanes and not o.get("stems"):
+            raise ValueError("Split stems first for a drums-only intro or outro (or use the whole mix)")
+        g = self.groove(last=op == "outro")
+        g_bars = max(1, int(round((g["t1"] - g["t0"]) / bar)))
+        loop = max(1, min(8, g_bars, bars))                      # the groove that repeats: up to 8 bars
+        src_a = g["t0"] if op == "intro" else g["t1"] - loop * bar
+        src_a = o["bar1"] + round((src_a - o["bar1"]) / bar) * bar  # on a downbeat
+        piece = arrange.loop_piece([[src_a, loop * bar]], 0, loop * bar, bars * bar, lanes)
+        length = arrange.total(piece)
+        segs = self.segs()
+        if op == "intro":
+            at = o["bar1"]
+            # the song's pickup (before bar 1) gives way to silence, so the intro starts on the grid
+            new = arrange.silence(o["bar1"]) + piece + arrange.cut(segs, o["bar1"], arrange.total(segs) + 1)
+        else:
+            end = self.out_time_of(g["t1"])
+            if end is None:
+                end = arrange.total(segs)
+            at = o["bar1"] + round((end - o["bar1"]) / bar) * bar
+            new = arrange.insert(segs, at, piece)
+        hist.append(self._snapshot())
+        del hist[:-self.HISTORY]
+        redo.clear()
+        new_id = lambda: uuid.uuid4().hex[:8]
+        self.meta["clips"] = arrange.clips_insert(self.clips(), at, length, [], new_id)
+        self.meta["steps"] = arrange.steps_insert(self.step_lanes(), (at - o["bar1"]) / bar, bars)
+        o["arrangement"], o["duration"] = arrange._tidy(new), round(arrange.total(new), 6)
+        self.save()
+        st = self.edit_state()
+        st["added"] = [round(at, 6), round(at + length, 6)]
+        return st
 
 
 class Project(SamplerMixin, StepsMixin, EditMixin):

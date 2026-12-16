@@ -1,7 +1,9 @@
 """Edit mode: the song as an arrangement of pieces of the warped track.
 
 An arrangement is a list of [src, length] pieces (seconds in the warped track) played
-one after another. Edits (delete, paste, repeat) only change this list; the stems and
+one after another. A piece can also be [src, length, [lanes]]: only those lanes play
+in it (a DJ intro that's just drums and bass), and src SILENT is a stretch of silence.
+Edits (delete, paste, repeat, intro / outro) only change this list; the stems and
 the warped mix on disk are never touched, so every edit can be undone.
 
 Times given to the edit functions are in the arranged song ("output time").
@@ -11,34 +13,72 @@ from __future__ import annotations
 import numpy as np
 
 EPS = 1e-6
+SILENT = -1e6   # src of a silent piece
 SEAM = 0.0015   # seconds of fade either side of a cut, so joins don't click
 
 
 def total(segs: list) -> float:
-    return float(sum(l for _, l in segs))
+    return float(sum(p[1] for p in segs))
+
+
+def only(piece) -> list | None:
+    """The lanes that play in a piece (None: all of them)."""
+    return piece[2] if len(piece) > 2 and piece[2] else None
+
+
+def plays(piece, lane: str | None) -> bool:
+    o = only(piece)
+    if o is None or lane is None:
+        return True
+    return any(lane == x or lane.startswith(x + ".") for x in o)     # drums covers drums.kick
+
+
+def _mk(s, l, o):
+    p = [round(float(s), 6), round(float(l), 6)]
+    return p + [list(o)] if o else p
 
 
 def _tidy(segs: list) -> list:
     out = []
-    for s, l in segs:
+    for p in segs:
+        s, l, o = p[0], p[1], only(p)
         if l <= EPS:
             continue
-        if out and abs(out[-1][0] + out[-1][1] - s) < EPS:
-            out[-1] = [out[-1][0], out[-1][1] + l]      # contiguous: merge
+        if out and only(out[-1]) == o and (abs(out[-1][0] + out[-1][1] - s) < EPS or (s <= SILENT / 2 and out[-1][0] <= SILENT / 2)):
+            out[-1] = _mk(out[-1][0], out[-1][1] + l, o)      # contiguous: merge
         else:
-            out.append([float(s), float(l)])
-    return [[round(s, 6), round(l, 6)] for s, l in out]
+            out.append(_mk(s, l, o))
+    return out
 
 
 def cut(segs: list, a: float, b: float) -> list:
     """The pieces that play between a and b."""
     out, t = [], 0.0
-    for s, l in segs:
+    for p in segs:
+        s, l = p[0], p[1]
         lo, hi = max(a, t), min(b, t + l)
         if hi - lo > EPS:
-            out.append([s + (lo - t), hi - lo])
+            out.append(_mk(s + (lo - t) if s > SILENT / 2 else SILENT, hi - lo, only(p)))
         t += l
     return _tidy(out)
+
+
+def loop_piece(segs: list, a: float, b: float, length: float, lanes: list | None = None) -> list:
+    """a..b of the song repeated to fill `length` seconds, played only by `lanes` (None: all)."""
+    base = cut(segs, a, b)
+    unit = total(base)
+    if unit <= EPS:
+        return []
+    out, t = [], 0.0
+    while t < length - EPS:
+        take = min(unit, length - t)
+        out += [_mk(p[0], p[1], lanes or only(p)) for p in cut(base, 0, take)]
+        t += take
+    return _tidy(out)
+
+
+def silence(length: float) -> list:
+    return [[SILENT, round(float(length), 6)]] if length > EPS else []
 
 
 def delete(segs: list, a: float, b: float) -> list:
@@ -49,16 +89,17 @@ def insert(segs: list, at: float, piece: list) -> list:
     return _tidy(cut(segs, 0, at) + piece + cut(segs, at, total(segs) + 1))
 
 
-def render(src: np.ndarray, segs: list, sr: int) -> np.ndarray:
-    """Play the arrangement from one lane's audio."""
-    if len(segs) == 1 and abs(segs[0][0]) < EPS and int(round(segs[0][1] * sr)) >= len(src) - 1:
+def render(src: np.ndarray, segs: list, sr: int, lane: str | None = None) -> np.ndarray:
+    """Play the arrangement from one lane's audio (`lane` is its name, for pieces only some lanes play)."""
+    if len(segs) == 1 and abs(segs[0][0]) < EPS and only(segs[0]) is None and int(round(segs[0][1] * sr)) >= len(src) - 1:
         return src
     parts, joins = [], []
     n = 0
-    for s, l in segs:
+    for piece in segs:
+        s, l = piece[0], piece[1]
         a = int(round(s * sr))
         m = int(round(l * sr))
-        p = src[a:a + m]
+        p = src[a:a + m] if s > SILENT / 2 and plays(piece, lane) else src[:0]
         if len(p) < m:                       # past the end of the source: silence
             p = np.concatenate([p, np.zeros((m - len(p), src.shape[1]), dtype=src.dtype)])
         if parts:

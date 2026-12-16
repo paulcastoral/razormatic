@@ -468,3 +468,115 @@ def test_clip_batch(tmp_path):
     ids = [p.add_clip(sid, t)["id"] for t in (0.0, 0.5, 1.0)]
     made = p.clip_batch(delete=ids[:2], move=[{"id": ids[2], "at": 2.0}], add=[{"sid": sid, "at": 3.0}, {"sid": sid, "at": 3.5}])
     assert sorted(c["at"] for c in p.clips()) == [2.0, 3.0, 3.5] and len(made) == 2
+
+
+def test_dj_intro_and_outro_from_stems(tmp_path):
+    from razormatic import project as proj, audio as A, arrange
+    sr = A.SR
+    (tmp_path / "t" / "stems").mkdir(parents=True)
+    p = proj.Project(tmp_path / "t")
+    bpm, bar1 = 120.0, 0.25
+    bar = 2.0
+    dur = bar1 + 12 * bar
+    p.meta = {"name": "T", "clips": [{"id": "c", "sid": "s", "at": bar1 + 4 * bar, "repeats": 1, "gain_db": 0, "lane": "samples"}],
+              "out": {"stems": ["drums", "bass", "vocals"], "duration": dur, "bpm": bpm, "bar1": bar1,
+                      "sections": [{"t0": 0.0, "t1": bar1 + 4 * bar, "kind": "Intro", "name": "Intro"},
+                                   {"t0": bar1 + 4 * bar, "t1": bar1 + 10 * bar, "kind": "Chorus", "name": "Chorus"},
+                                   {"t0": bar1 + 10 * bar, "t1": dur, "kind": "Outro", "name": "Outro"}]}}
+    n = int(round(dur * sr))
+    for name, lvl in (("drums", 0.3), ("bass", 0.2), ("vocals", 0.1)):
+        A.save(p.path("stems", f"{name}.wav"), np.full((n, 2), lvl, dtype=np.float32))
+    st = p.edit("intro", times=8, parts="drums")
+    assert abs(st["out"]["duration"] - (dur + 8 * bar)) < 1e-3
+    d, v = p.lane_array("drums"), p.lane_array("vocals")
+    mid = int((bar1 + 3 * bar) * sr)                                    # inside the new intro
+    assert d[mid, 0] > 0.29 and v[mid, 0] == 0                           # drums only
+    assert v[int((bar1 + 9 * bar) * sr), 0] > 0.09                       # the song carries on after it
+    assert p.clips()[0]["at"] == bar1 + 12 * bar                         # clips move with the song
+    p.edit("outro", times=4, parts="drums+bass")                         # after the last groove (the chorus)
+    b = p.lane_array("bass"); v = p.lane_array("vocals")
+    out_at = bar1 + 8 * bar + 10 * bar                                   # chorus end, shifted by the intro
+    assert b[int((out_at + 1) * sr), 0] > 0.19 and v[int((out_at + 1) * sr), 0] == 0
+    p.edit("undo"); p.edit("undo")
+    assert p.meta["out"]["duration"] == dur and not any(arrange.only(x) for x in p.segs())
+    import pytest
+    with pytest.raises(ValueError):
+        p.meta["out"]["stems"] = []
+        p.edit("intro", times=8, parts="drums")
+
+
+def test_finish_loudness_and_limiter():
+    from razormatic import finish
+    sr = 48000
+    t = np.arange(sr * 5) / sr
+    x = (np.sin(2 * np.pi * 997 * t) * 10 ** (-23 / 20) * np.sqrt(2))[:, None].repeat(2, 1).astype(np.float32)
+    # BS.1770: a ~1 kHz sine at -23 dB RMS in both channels reads -23 + 3 = -20 LUFS
+    assert abs(finish.loudness(x, sr) - (-20.0)) < 0.2
+    # a quiet old record with a few big peaks
+    rng = np.random.default_rng(0)
+    y = (rng.standard_normal((sr * 6, 2)) * 0.03).astype(np.float32)
+    y[sr::sr // 2] = 0.95
+    out, st = finish.finish(y, sr, target=-9.0)
+    assert np.max(np.abs(out)) <= 10 ** (-1 / 20) + 1e-6           # nothing over the -1 dB ceiling
+    assert abs(st["lufs_after"] - (-9.0)) < 0.5 and st["gain_db"] > 6  # much louder, on target
+
+
+def test_export_finish_and_names(tmp_path, monkeypatch):
+    import soundfile as sf
+    from razormatic import export as ex
+    monkeypatch.setattr(ex, "EXPORTS", tmp_path / "exports")
+    sr = 44100
+    rng = np.random.default_rng(1)
+
+    class Fake:
+        meta = {"name": "Cheryl Lynn - Got To Be Real", "out": {"duration": 6.0, "bpm": 116.0, "bar1": 0.0, "key": "10A"}}
+        def mixdown(self, lanes, progress=None):
+            return (rng.standard_normal((6 * sr, 2)) * 0.03).astype(np.float32)
+    r = ex.export(Fake(), {"what": "mix", "finish": "modern", "suffix": "Edit", "bpm_key": True}, {})
+    assert r["files"][0].endswith("Cheryl Lynn - Got To Be Real (Edit) 116 10A.wav")
+    assert abs(r["finish"]["lufs_after"] + 9) < 0.5 and r["peak_db"] <= -0.99
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    r = ex.export(Fake(), {"what": "mix", "folder": str(tmp_path / "rb")}, {})
+    assert Path(r["files"][0]).parent == tmp_path / "rb"
+
+
+def _hits():
+    sr = 44100
+    rng = np.random.default_rng(5)
+    t = lambda d: np.arange(int(d * sr)) / sr
+    st = lambda x: np.stack([x, x], 1).astype(np.float32)
+    tk = t(0.35)
+    kick = np.sin(2 * np.pi * (50 + 100 * np.exp(-tk * 30)) * tk) * np.exp(-tk * 10)
+    snare = rng.standard_normal(len(t(0.25))) * np.exp(-t(0.25) * 18)
+    from scipy.signal import butter, sosfilt
+    snare = sosfilt(butter(2, [1200, 4500], "band", fs=sr, output="sos"), snare) * 3
+    hp = butter(4, 7000, "high", fs=sr, output="sos")
+    ch = sosfilt(hp, rng.standard_normal(len(t(0.08)))) * np.exp(-t(0.08) * 60)
+    oh = sosfilt(hp, rng.standard_normal(len(t(0.6)))) * np.exp(-t(0.6) * 5)
+    bass = np.sin(2 * np.pi * 55 * t(0.9)) * np.exp(-t(0.9) * 1.5)
+    chord = sum(np.sin(2 * np.pi * f * t(1.0)) for f in (261.6, 329.6, 392.0)) * 0.2 * np.exp(-t(1.0))
+    return {k: st(v / np.abs(v).max() * 0.8) for k, v in
+            dict(kick=kick, snare=snare, ch=ch, oh=oh, bass=bass, chord=chord).items()}
+
+
+def test_pad_roles_and_djs_layout():
+    from razormatic import pads
+    h = _hits()
+    role = lambda s, x: pads.classify(s, x, 44100, 0.5)[0]
+    assert role({"name": "hit"}, h["kick"]) == "kick"
+    assert role({"name": "hit"}, h["snare"]) == "snare"
+    assert role({"name": "hit"}, h["ch"]) == "hat_closed"
+    assert role({"name": "hit"}, h["oh"]) == "hat_open"
+    assert role({"name": "hit"}, h["bass"]) == "bass"
+    assert role({"name": "hit"}, h["chord"]) in ("chord", "melodic")
+    assert role({"name": "OH 01"}, h["ch"]) == "hat_open"                          # the name wins
+    assert role({"name": "x", "lane": "drums.kick"}, h["snare"]) == "kick"           # then the lane it came from
+    assert role({"name": "groove", "params": {"loop": True}}, np.zeros((88200, 2), np.float32)) == "loop"
+    cands = [{"key": k, "role": r} for k, r in [("a", "loop"), ("b", "hat_closed"), ("c", "kick"), ("d", "snare"),
+                                                 ("e", "bass"), ("f", "hat_open"), ("g", "kick"), ("h", "vocal")]]
+    laid = pads.layout(cands)
+    got = {i + 1: (p or {}).get("key") for i, p in enumerate(laid)}
+    assert got[1] == "c" and got[2] == "d" and got[3] == "b" and got[4] == "g" and got[6] == "f"
+    assert got[9] == "e" and got[13] == "a" and got[14] == "h"
+    assert pads.settings(5, "hat_open")["choke"] == 1 and pads.settings(13, "loop")["mode"] == "Loop"
+    assert pads.settings(8, "bass") == {"mode": "Gate", "quantize": True, "master_tempo": False, "choke": None}

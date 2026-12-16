@@ -193,9 +193,9 @@ def export(pid: str, body: dict):
 
 
 def _in_exports(path: str) -> Path:
-    from .export import EXPORTS
+    """An exported file: anywhere in your home folder (exports can go to e.g. the rekordbox folder)."""
     f = Path(path).resolve()
-    if EXPORTS.resolve() not in f.parents or not f.exists():
+    if Path.home().resolve() not in f.parents or not f.is_file():
         raise HTTPException(404, "Not an export")
     return f
 
@@ -385,6 +385,20 @@ def pad_audio(pid: str, i: int):
         raise HTTPException(404, str(e))
 
 
+@app.post("/api/projects/{pid}/pads/auto")
+def pads_auto(pid: str):
+    """Lay the song's samples out on the 16 pads the DJS-1000 way."""
+    return get(pid).auto_layout()
+
+
+@app.post("/api/projects/{pid}/pads/undo")
+def pads_undo(pid: str):
+    try:
+        return {"pads": get(pid).undo_layout()}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.post("/api/projects/{pid}/kit")
 def kit(pid: str, body: dict | None = None):
     p = get(pid)
@@ -484,7 +498,8 @@ def edit(pid: str, body: dict):
     p = get(pid)
     try:
         with _edit_lock:
-            state = p.edit(body["op"], body.get("a"), body.get("b"), body.get("at"), body.get("times", 1))
+            state = p.edit(body["op"], body.get("a"), body.get("b"), body.get("at"), body.get("times", 1),
+                           body.get("parts", "drums"))
     except (KeyError, ValueError) as e:
         raise HTTPException(400, str(e))
     if body["op"] != "copy" and _player is not None and _player.loaded == f"{p.id}:mix":

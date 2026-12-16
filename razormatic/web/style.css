@@ -331,3 +331,19 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 .bkrow em{font-style:normal;font-size:11px}
 .bkrow input{accent-color:var(--accent)}
 .canvaswrap .marquee{position:absolute;top:2px;bottom:2px;background:rgba(255,255,255,.1);border:1px dashed rgba(255,255,255,.7);border-radius:3px;pointer-events:none;z-index:5}
+.xname{display:flex;align-items:center;gap:10px}
+.xname input[type=text]{width:120px}
+.xrow em.dim{font-style:normal;font-size:11px;margin-left:6px}
+.xrow input[type=text]{height:28px;padding:0 8px;border-radius:6px;border:1px solid var(--line2);background:var(--panel2);color:var(--ink);font:inherit;font-size:13px}
+.xrow input[type=text]::placeholder{color:#6b6e75}
+.xrow input[type=text]:focus{outline:none;border-color:var(--accent)}
+.padhead{display:flex;align-items:center;gap:4px}
+.pad em{position:absolute;left:4px;bottom:3px;font-style:normal;font-size:8.5px;letter-spacing:.04em;opacity:.9}
+.pad i{position:absolute;right:4px;top:2px;font-style:normal;font-size:9px;opacity:.7}
+.pad.sec0{box-shadow:inset 3px 0 0 #ff9a3c}
+.pad.sec1{box-shadow:inset 3px 0 0 #ffd84a}
+.pad.sec2{box-shadow:inset 3px 0 0 #6fe0ff}
+.pad.sec3{box-shadow:inset 3px 0 0 #c4a2ff}
+.pad.full.sec2{background:#132a33;color:#9fe9ff;border-color:#2a6a7a}
+.pad.full.sec3{background:#2a2040;color:#d9c6ff;border-color:#5a4690}
+.pad.full.sec1{background:#332c10;color:#ffe08a;border-color:#7a6a2a}

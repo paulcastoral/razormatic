@@ -279,16 +279,35 @@ def save_to_bank(x: np.ndarray, name: str) -> Path:
     return out
 
 
-def export_kit(pads: list[tuple[str, np.ndarray] | None], kit_name: str) -> Path:
-    """Write a DJS-1000-ready folder: 01-16 WAVs, 16-bit, max 64 s each."""
+def export_kit(pads: list, kit_name: str, bpm: float | None = None, key: str | None = None) -> Path:
+    """Write a DJS-1000-ready folder: 01-16 WAVs (16-bit, max 64 s each), plus a pad sheet
+    with each pad's mode for setting it up in DJS-TSP Project Creator.
+    pads: per pad None, (name, audio) or (name, audio, settings)."""
     folder = KITS / safe_name(kit_name)
     if folder.exists():
         shutil.rmtree(folder)
     folder.mkdir(parents=True)
+    lines = [f"{kit_name}", f"{bpm:g} BPM" + (f" · key {key}" if key else "") if bpm else "", ""]
+    sheet = []
+    sections = {0: "CORE DRUMS", 4: "PERC & FX", 8: "BASS & MELODIC", 12: "LOOPS & VOCALS"}
     for i, pad in enumerate(pads[:16]):
+        if i in sections:
+            lines.append(sections[i])
         if not pad:
+            lines.append(f"  {i + 1:2d}  —")
             continue
-        name, x = pad
+        name, x = pad[0], pad[1]
+        st = pad[2] if len(pad) > 2 else None
         x = x[: int(DJS_MAX_SECONDS * SR)]
-        audio.save(folder / f"{i + 1:02d} {safe_name(name)}.wav", x, subtype="PCM_16")
+        fname = f"{i + 1:02d} {safe_name(name)}.wav"
+        audio.save(folder / fname, x, subtype="PCM_16")
+        how = ""
+        if st:
+            how = f"{st['mode']}, Quantize {'on' if st.get('quantize') else 'off'}, Master Tempo {'on' if st.get('master_tempo') else 'off'}"
+            if st.get("choke"):
+                how += f", choke group {st['choke']}"
+        lines.append(f"  {i + 1:2d}  {fname[3:-4]:<40s} {len(x) / SR:5.2f}s  {how}")
+        sheet.append({"pad": i + 1, "file": fname, "seconds": round(len(x) / SR, 3), **(st or {})})
+    (folder / "Pad sheet.txt").write_text("\n".join(lines) + "\n")
+    (folder / "kit.json").write_text(__import__("json").dumps({"name": kit_name, "bpm": bpm, "key": key, "pads": sheet}, indent=2))
     return folder

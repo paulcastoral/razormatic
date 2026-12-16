@@ -94,6 +94,8 @@ function fit(canvas) {
   const w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(r.height * dpr));
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   const ctx = canvas.getContext("2d");
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);  // wipe the last draw, or old grid lines pile up
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   return { ctx, w: r.width, h: r.height };
 }
@@ -105,14 +107,25 @@ function drawWave(canvas, wave, t0, t1, opts = {}) {
   if (!wave) return;
   const ps = wave.per_second, n = wave.peak.length, mid = h / 2;
   const gain = opts.gain ?? 1;
+  const bucketsPerPx = ((t1 - t0) * ps) / w;
   for (let x = 0; x < w; x++) {
-    const a = Math.floor((t0 + (x / w) * (t1 - t0)) * ps), b = Math.max(a + 1, Math.floor((t0 + ((x + 1) / w) * (t1 - t0)) * ps));
-    if (b <= 0 || a >= n) continue;
-    let pk = 0, lo = 0, mi = 0, hi = 0, c = 0;
-    for (let i = Math.max(0, a); i < Math.min(n, b); i++) {
-      pk = Math.max(pk, wave.peak[i]); lo += wave.low[i]; mi += wave.mid[i]; hi += wave.high[i]; c++;
+    let pk = 0, lo = 0, mi = 0, hi = 0;
+    if (bucketsPerPx < 1) {
+      // zoomed in past the data: blend the two nearest buckets so it stays smooth
+      const f = (t0 + ((x + 0.5) / w) * (t1 - t0)) * ps - 0.5;
+      const i = Math.floor(f), u = f - i;
+      if (i < 0 || i + 1 >= n) continue;
+      const mix = (arr) => arr[i] * (1 - u) + arr[i + 1] * u;
+      pk = mix(wave.peak); lo = mix(wave.low); mi = mix(wave.mid); hi = mix(wave.high);
+    } else {
+      const a = Math.floor((t0 + (x / w) * (t1 - t0)) * ps), b = Math.max(a + 1, Math.floor((t0 + ((x + 1) / w) * (t1 - t0)) * ps));
+      if (b <= 0 || a >= n) continue;
+      let c = 0;
+      for (let i = Math.max(0, a); i < Math.min(n, b); i++) {
+        pk = Math.max(pk, wave.peak[i]); lo += wave.low[i]; mi += wave.mid[i]; hi += wave.high[i]; c++;
+      }
+      if (!c) continue;
     }
-    if (!c) continue;
     const m = Math.max(lo, mi, hi) || 1;
     const r = Math.round((lo / m) * 255), g = Math.round((mi / m) * 235), bl = Math.round((hi / m) * 255);
     const amp = Math.min(1, (pk / 255) * gain) * (h * 0.48);
@@ -133,7 +146,7 @@ function drawGridLines(canvas, t0, t1, bpm, bar1, opts = {}) {
     if (!down && (t1 - t0) / per > 64) continue;
     ctx.fillStyle = down ? "rgba(255,48,48,.9)" : "rgba(31,163,201,.6)";
     ctx.fillRect(Math.round(x), 0, down ? 2 : 1, h);
-    if (down && opts.labels && (t1 - t0) / per < 70) {
+    if (down && opts.labels && (t1 - t0) / per <= 72 && x > -20) {
       ctx.fillStyle = "#e8e8ea"; ctx.font = "10px JetBrains Mono, Menlo, monospace";
       ctx.fillText(String(k / 4 + 1), x + 4, 11);
     }
@@ -282,7 +295,21 @@ function drawDrift() {
   ctx.fillStyle = "#5fd38a"; ctx.fillText(`grid ${Number(S.project.grid.bpm).toFixed(2)}`, 6, h / 2 - 6);
 }
 
-$("#gZoom").onchange = (e) => { S.grid.zoomBars = +e.target.value; drawGrid(); };
+function zoomGrid(bars, anchorT, anchorFrac = 0.5) {
+  const per = 60 / S.project.grid.bpm;
+  bars = Math.max(0.5, Math.min(64, bars));
+  S.grid.zoomBars = bars;
+  S.grid.view0 = Math.max(0, anchorT - anchorFrac * bars * 4 * per);
+  const sel = $("#gZoom"), v = String(bars);
+  if (![...sel.options].some((o) => o.value === v)) sel.value = "";
+  else sel.value = v;
+  drawGrid();
+}
+const gridCenter = () => {
+  const per = 60 / S.project.grid.bpm, span = S.grid.zoomBars * 4 * per, t = P.now();
+  return t >= S.grid.view0 && t <= S.grid.view0 + span ? [t, (t - S.grid.view0) / span] : [S.grid.view0 + span / 2, 0.5];
+};
+$("#gZoom").onchange = (e) => { if (e.target.value) { const [t, f] = gridCenter(); zoomGrid(+e.target.value, t, f); } };
 $("#gWrap").addEventListener("click", (e) => {
   const r = e.currentTarget.getBoundingClientRect(), per = 60 / S.project.grid.bpm;
   const t = S.grid.view0 + ((e.clientX - r.left) / r.width) * S.grid.zoomBars * 4 * per;
@@ -296,7 +323,13 @@ $("#gOvWrap").addEventListener("click", (e) => {
 $("#gWrap").addEventListener("wheel", (e) => {
   e.preventDefault();
   const per = 60 / S.project.grid.bpm, span = S.grid.zoomBars * 4 * per;
-  S.grid.view0 = Math.max(0, Math.min(S.project.analysis.duration - span / 2, S.grid.view0 + ((e.deltaX || e.deltaY) / 600) * span));
+  const r = e.currentTarget.getBoundingClientRect(), frac = (e.clientX - r.left) / r.width;
+  if (e.ctrlKey || e.metaKey) {           // trackpad pinch (or cmd + scroll): zoom around the mouse
+    zoomGrid(S.grid.zoomBars * Math.exp(e.deltaY / 120), S.grid.view0 + frac * span, frac);
+    return;
+  }
+  const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+  S.grid.view0 = Math.max(0, Math.min(S.project.analysis.duration - span / 2, S.grid.view0 + (d / 900) * span));
   drawGrid();
 }, { passive: false });
 $$("[data-nudge]").forEach((b) => (b.onclick = () => {
@@ -434,6 +467,20 @@ $("#mOvWrap").addEventListener("click", (e) => {
   S.main.view0 = Math.max(0, t - mainSpan() / 2); drawMain(); P.seek(t);
 });
 $("#lanes").addEventListener("wheel", (e) => {
+  if (e.ctrlKey || e.metaKey) {             // pinch / cmd + scroll: zoom around the mouse
+    e.preventDefault();
+    const o = S.project.out, per = 60 / o.bpm, span = mainSpan();
+    const lane = e.target.closest(".canvaswrap");
+    const r = (lane || $("#lanes")).getBoundingClientRect();
+    const frac = lane ? Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) : 0.5;
+    const t = S.main.view0 + frac * span;
+    const bars = Math.max(1, Math.min(o.duration / (4 * per), (S.main.zoomBars || span / (4 * per)) * Math.exp(e.deltaY / 120)));
+    S.main.zoomBars = bars;
+    S.main.view0 = Math.max(0, t - frac * mainSpan());
+    $("#mZoom").value = [...$("#mZoom").options].some((x) => +x.value === bars) ? String(bars) : "";
+    drawMain();
+    return;
+  }
   if (Math.abs(e.deltaX) < Math.abs(e.deltaY) && !e.shiftKey) return;
   e.preventDefault();
   S.main.view0 += ((e.deltaX || e.deltaY) / 800) * mainSpan(); drawMain();

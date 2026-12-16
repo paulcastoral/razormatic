@@ -48,9 +48,9 @@
     <main class="colC">
       <div class="card grow">
         <div class="row">
-          <b class="h">GRID CHECK</b><span class="dim">click to place the playhead · red = downbeats, blue = beats</span>
+          <b class="h">GRID CHECK</b><span class="dim">click: playhead · pinch or ⌘-scroll: zoom · scroll: move</span>
           <div class="spacer"></div>
-          <label class="dim">view <select id="gZoom"><option value="4">4 bars</option><option value="8" selected>8 bars</option><option value="16">16 bars</option></select></label>
+          <label class="dim">view <select id="gZoom"><option value="" hidden>custom</option><option value="1">1 bar</option><option value="2">2 bars</option><option value="4">4 bars</option><option value="8" selected>8 bars</option><option value="16">16 bars</option><option value="32">32 bars</option></select></label>
         </div>
         <div class="canvaswrap" id="gWrap"><div class="playhead" id="gHead"></div></div>
         <div class="canvaswrap small" id="gOvWrap"><div class="playhead" id="gOvHead"></div></div>
@@ -104,7 +104,7 @@
     <div class="chip mono"><span class="dim">KEY</span> <b id="mKey"></b></div>
     <div class="chip mono"><span class="dot"></span><b id="mGridMode"></b></div>
     <div class="chip mono"><span class="dim">POS</span> <b id="mPos">1.1</b></div>
-    <label class="dim">view <select id="mZoom"><option value="8">8 bars</option><option value="16">16 bars</option><option value="32" selected>32 bars</option><option value="64">64 bars</option><option value="0">all</option></select></label>
+    <label class="dim">view <select id="mZoom"><option value="" hidden>custom</option><option value="8">8 bars</option><option value="16">16 bars</option><option value="32" selected>32 bars</option><option value="64">64 bars</option><option value="0">all</option></select></label>
     <label class="check"><input type="checkbox" id="mClick"> click</label>
     <div class="spacer"></div>
     <button id="mRegrid" class="btn">Re-grid</button>

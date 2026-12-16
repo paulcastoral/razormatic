@@ -48,24 +48,23 @@ def rgb_waveform(data: np.ndarray, sr: int = SR, per_second: int = 100) -> dict:
     """
     y = mono(data).astype(np.float32)
     hop = int(round(sr / per_second))
-    n_fft = 2048
     n = int(np.ceil(len(y) / hop))
     # peak per bucket
     pad = n * hop - len(y)
     yp = np.pad(np.abs(y), (0, max(0, pad)))[: n * hop].reshape(n, hop)
     peak = yp.max(axis=1)
-    # band energies via STFT
-    from scipy.signal import stft
+    # band energies: split with filters, then RMS per bucket (cheap at any resolution)
+    from scipy.signal import butter, sosfilt
 
-    _, _, Z = stft(y, fs=sr, nperseg=n_fft, noverlap=n_fft - hop, boundary="even", padded=True)
-    P = np.abs(Z) ** 2
-    freqs = np.fft.rfftfreq(n_fft, 1 / sr)
-    bands = [(0, 250), (250, 4000), (4000, sr / 2)]
+    nyq = sr / 2
+    filters = [butter(4, 250 / nyq, "lowpass", output="sos"),
+               butter(4, [250 / nyq, 4000 / nyq], "bandpass", output="sos"),
+               butter(4, 4000 / nyq, "highpass", output="sos")]
     out = []
-    for lo, hi in bands:
-        m = (freqs >= lo) & (freqs < hi)
-        e = np.sqrt(P[m].sum(axis=0))
-        out.append(e)
+    for sos in filters:
+        band = sosfilt(sos, y).astype(np.float32)
+        band = np.pad(band, (0, max(0, pad)))[: n * hop].reshape(n, hop)
+        out.append(np.sqrt((band ** 2).mean(axis=1)))
     E = np.stack(out)[:, :n]
     if E.shape[1] < n:
         E = np.pad(E, ((0, 0), (0, n - E.shape[1])))

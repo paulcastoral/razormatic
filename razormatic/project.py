@@ -86,7 +86,7 @@ class Project:
         audio.save(wav, data)
         a = analyze(str(wav), data, progress=lambda p, msg: progress(0.05 + p * 0.8, msg))
         progress(0.9, "Drawing the waveform")
-        (self.path("wave_source.json")).write_text(json.dumps(audio.rgb_waveform(data)))
+        (self.path("wave_source.json")).write_text(json.dumps(audio.rgb_waveform(data, per_second=400)))  # fine detail for grid checking
         self.meta["analysis"] = a.to_dict()
         self.meta["grid"] = {"bpm": a.bpm_grid, "bar1": a.bar1, "key": a.keys[0]["camelot"] if a.keys else None, "mode": "fixed"}
         self.meta["stage"] = "analyzed"

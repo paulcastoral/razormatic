@@ -19,6 +19,9 @@ HOME = Path.home() / "Razormatic"
 PROJECTS = HOME / "projects"
 
 
+_RENDER_CACHE: dict = {}
+
+
 def slug(name: str) -> str:
     s = re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-").lower()
     return (s or "track")[:40]
@@ -84,7 +87,8 @@ class SamplerMixin:
         out = self.path("samples", f"{sid}_preview.wav")
         audio.save(out, x)
         raw_wave = audio.rgb_waveform(self.sample_raw(sid), per_second=400)
-        return {"sample": s, "rendered_seconds": round(len(x) / audio.SR, 4), "wave": raw_wave,
+        return {"sample": s, "rendered_seconds": round(len(x) / audio.SR, 6), "wave": raw_wave,
+                "rendered_peak": audio.rgb_waveform(x, per_second=200)["peak"],
                 "key_shift": smp.semitones_to_key((s.get("pitch") or {}).get("pc"), self.meta.get("out", {}).get("key"))}
 
     def slice_sample(self, sid: str, mode: str = "transient", division: int = 4) -> list:
@@ -140,12 +144,68 @@ class SamplerMixin:
             raise ValueError("All 16 pads are empty")
         return str(smp.export_kit(pads, name or f"{self.meta['name']} kit"))
 
+    # ---------------------------------------------------------------- samples lane
+    def clips(self) -> list:
+        return self.meta.setdefault("clips", [])
+
+    def add_clip(self, sid: str, at: float, repeats: int = 1, gain_db: float = 0.0) -> dict:
+        if sid not in self.samples():
+            raise KeyError(sid)
+        c = {"id": uuid.uuid4().hex[:8], "sid": sid, "at": round(max(0.0, float(at)), 6),
+             "repeats": max(1, int(repeats)), "gain_db": float(gain_db)}
+        self.clips().append(c)
+        self.save()
+        return c
+
+    def update_clip(self, cid: str, **kw) -> dict:
+        c = next(c for c in self.clips() if c["id"] == cid)
+        if "at" in kw:
+            c["at"] = round(max(0.0, float(kw["at"])), 6)
+        if "repeats" in kw:
+            c["repeats"] = max(1, min(256, int(kw["repeats"])))
+        if "gain_db" in kw:
+            c["gain_db"] = float(kw["gain_db"])
+        self.save()
+        return c
+
+    def delete_clip(self, cid: str) -> None:
+        self.meta["clips"] = [c for c in self.clips() if c["id"] != cid]
+        self.save()
+
+    def rendered_sample(self, sid: str) -> np.ndarray:
+        """Rendered sample, cached until its settings change."""
+        s = self.samples()[sid]
+        key = (self.id, sid, json.dumps(s["params"], sort_keys=True))
+        if key not in _RENDER_CACHE:
+            if len(_RENDER_CACHE) > 64:
+                _RENDER_CACHE.clear()
+            _RENDER_CACHE[key] = smp.render(self.sample_raw(sid), s["params"])
+        return _RENDER_CACHE[key]
+
+    def sample_lane_audio(self) -> np.ndarray | None:
+        """The samples lane as one buffer the length of the track (None when empty)."""
+        clips = [c for c in self.clips() if c["sid"] in self.samples()]
+        if not clips:
+            return None
+        n = int(round(self.meta["out"]["duration"] * audio.SR))
+        lane = np.zeros((n, 2), dtype=np.float32)
+        for c in clips:
+            x = self.rendered_sample(c["sid"]) * float(10 ** (c.get("gain_db", 0) / 20))
+            for r in range(c.get("repeats", 1)):
+                a = int(round(c["at"] * audio.SR)) + r * len(x)
+                if a >= n:
+                    break
+                m = min(len(x), n - a)
+                lane[a:a + m] += x[:m]
+        return lane
+
     def delete_sample(self, sid: str) -> None:
         self.samples().pop(sid, None)
         pads = self.pads()
         for i, p in enumerate(pads):
             if p and p["sid"] == sid:
                 pads[i] = None
+        self.meta["clips"] = [c for c in self.clips() if c["sid"] != sid]
         for f in self.path("samples").glob(f"{sid}*.wav"):
             f.unlink()
         self.save()
@@ -282,6 +342,19 @@ class Project(SamplerMixin):
             else:
                 n = max(len(mix), len(d))
                 mix = np.pad(mix, ((0, n - len(mix)), (0, 0))) + np.pad(d, ((0, n - len(d)), (0, 0)))
+        st = lanes.get("samples", {})
+        on = ("samples" in solo) if solo else not st.get("mute")
+        lane = self.sample_lane_audio() if on else None
+        if lane is not None:
+            progress(0.92, "Mixing samples lane")
+            if audio.eq_active(st):
+                lane, _ = audio.eq3(lane, st)
+            lane = lane * float(10 ** (st.get("gain_db", 0) / 20))
+            if mix is None:
+                mix = lane
+            else:
+                n = max(len(mix), len(lane))
+                mix = np.pad(mix, ((0, n - len(mix)), (0, 0))) + np.pad(lane, ((0, n - len(lane)), (0, 0)))
         if mix is None:
             mix = np.zeros((audio.SR, 2), dtype=np.float32)
         out = self.path("exports", f"{self.meta['name']} (Razor Rework).wav")

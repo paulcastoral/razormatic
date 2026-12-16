@@ -58,9 +58,9 @@ const P = {
     if (this.playing && L && this.p0 < L[1] && t >= L[1]) t = L[0] + ((t - L[0]) % (L[1] - L[0]));
     return t;
   },
-  setLoop(r) {
+  setLoop(r, lane) {
     this.loopR = r ? [r[0], r[1]] : null;
-    if (!this.fallback) api("POST", "/api/player", { loop: this.loopR }).then((st) => { if (this.playing) { this.p0 = st.pos; this.t0 = performance.now(); } }).catch(() => {});
+    if (!this.fallback) api("POST", "/api/player", { loop: this.loopR, audition: r ? lane || null : null }).then((st) => { if (this.playing) { this.p0 = st.pos; this.t0 = performance.now(); } }).catch(() => {});
   },
   async play() {
     if (this.fallback) { $("#fallbackAudio").currentTime = this.pos; await $("#fallbackAudio").play(); this.playing = true; return; }
@@ -378,7 +378,7 @@ $("#gGo").onclick = async () => {
 };
 
 // ------------------------------------------------------------ main screen
-const LANE_COLORS = { drums: "#ffb35c", bass: "#6fe0ff", vocals: "#ff8fc8", other: "#7cf0b0", mix: "#c9ccd2" };
+const LANE_COLORS = { drums: "#ffb35c", bass: "#6fe0ff", vocals: "#ff8fc8", other: "#7cf0b0", mix: "#c9ccd2", samples: "#c4a2ff" };
 
 // Ableton-style clip: lane colour body, name strip, dark mono waveform, quiet bar lines
 function drawClipLane(canvas, wave, t0, t1, o, color, name, off) {
@@ -430,12 +430,15 @@ async function showMain() {
   $("#mKey").textContent = o.key || "—";
   $("#mGridMode").textContent = o.mode === "fixed" ? "GRID LOCKED" : "ORIGINAL FEEL";
   S.waves.mix = await api("GET", `/api/projects/${p.id}/file/wave_mix.json`);
-  const names = o.stems && o.stems.length ? o.stems : ["mix"];
+  const names = (o.stems && o.stems.length ? o.stems : ["mix"]).concat(["samples"]);
   S.lanes = {};
   for (const n of names) {
     S.lanes[n] = { gain_db: 0, mute: false, solo: false, eq_low: 0, eq_mid: 0, eq_high: 0 };
-    if (n !== "mix") S.waves[n] = await api("GET", `/api/projects/${p.id}/file/stems/wave_${n}.json`);
+    if (n !== "mix" && n !== "samples") S.waves[n] = await api("GET", `/api/projects/${p.id}/file/stems/wave_${n}.json`);
   }
+  S.clips = await api("GET", `/api/projects/${p.id}/clips`);
+  S.selClip = null;
+  await loadClipPeaks();
   buildLanes(names);
   await P.load("mix");
   P.click($("#mClick").checked);
@@ -449,7 +452,7 @@ function buildLanes(names) {
   for (const n of names) {
     const el = document.createElement("div");
     el.className = "lane"; el.dataset.lane = n;
-    el.innerHTML = `<div class="head"><div class="nm"><span class="sw" style="background:${LANE_COLORS[n] || "#888"}"></span>${n === "mix" ? "Full track" : n[0].toUpperCase() + n.slice(1)}<span class="dim" style="font-weight:400;font-size:10px">${n === "mix" ? "" : "STEM"}</span></div>
+    el.innerHTML = `<div class="head"><div class="nm"><span class="sw" style="background:${LANE_COLORS[n] || "#888"}"></span>${n === "mix" ? "Full track" : n[0].toUpperCase() + n.slice(1)}<span class="dim" style="font-weight:400;font-size:10px">${n === "mix" ? "" : n === "samples" ? "SAMPLER" : "STEM"}</span></div>
       <div class="ctl"><button class="ms mute">M</button><button class="ms solo">S</button><input class="vol" type="range" min="-24" max="6" step="0.5" value="0" title="gain dB · double-click resets"><span class="mono dim gv">0 dB</span></div>
       <div class="eq">${["low", "mid", "high"].map((b) => `<label title="${b} · double-click resets · all the way down kills it"><span>${b === "low" ? "LO" : b === "mid" ? "MID" : "HI"}</span><input type="range" min="-24" max="6" step="0.5" value="0" data-eq="eq_${b}"><em class="mono">0</em></label>`).join("")}</div></div>
       <div class="canvaswrap"></div>`;
@@ -466,7 +469,8 @@ function buildLanes(names) {
       inp.oninput = () => { st[k] = +inp.value; laneChanged(n); };
       inp.ondblclick = () => { inp.value = 0; st[k] = 0; laneChanged(n); };
     });
-    attachRangeSelect(el.querySelector(".canvaswrap"), n);
+    if (n === "samples") attachClipLane(el.querySelector(".canvaswrap"));
+    else attachRangeSelect(el.querySelector(".canvaswrap"), n);
   }
   const head = document.createElement("div"); head.className = "playhead"; head.id = "mHead"; box.appendChild(head);
 }
@@ -521,6 +525,7 @@ function drawMain() {
   for (const n of Object.keys(S.lanes)) {
     const wrap = $(`.lane[data-lane="${n}"] .canvaswrap`), st = S.lanes[n];
     const off = solo ? !st.solo : st.mute;
+    if (n === "samples") { drawSamplesLane(layer(wrap, "w"), t0, t1, o, off); continue; }
     const label = n === "mix" ? `${S.project.name} (warped)` : `${S.project.name} · ${n}`;
     drawClipLane(layer(wrap, "w"), S.waves[n] || S.waves.mix, t0, t1, o, LANE_COLORS[n] || "#c9ccd2", label, off);
   }
@@ -580,6 +585,7 @@ $("#mRender").onclick = async () => {
 function selectLane(n) {
   S.sel = n;
   closeSampler();
+  if (n === "samples") return selectSamplesLane();
   $$(".lane").forEach((l) => l.classList.toggle("sel", l.dataset.lane === n));
   const st = S.lanes[n], o = S.project.out, r = S.range && S.range.lane === n ? S.range : null;
   $("#dTitle").textContent = n === "mix" ? "FULL TRACK" : `STEM · ${n.toUpperCase()}`;
@@ -603,7 +609,7 @@ function selectLane(n) {
     $("#dPlaySel").onclick = async () => {
       if (S.looping) { S.looping = false; P.setLoop(null); }
       else {
-        S.looping = true; P.setLoop([r.t0, r.t1]);
+        S.looping = true; P.setLoop([r.t0, r.t1], r.lane);
         const t = P.now();
         if (!P.playing || t < r.t0 || t >= r.t1) await P.seek(r.t0);
         if (!P.playing) await P.play();
@@ -621,7 +627,7 @@ const snapT = (t, alt, q = S.quant) => {
 };
 const barStart = (t) => { const o = S.project.out, bl = (60 / o.bpm) * 4; return o.bar1 + Math.floor((t - o.bar1) / bl + 1e-6) * bl; };
 const rangeBeats = (r) => (r.t1 - r.t0) / (60 / S.project.out.bpm);
-const barPos = (t) => { const o = S.project.out, per = 60 / o.bpm, b = (t - o.bar1) / per; return `bar ${Math.floor(b / 4) + 1}.${((Math.floor(b) % 4) + 4) % 4 + 1}`; };
+const barPos = (t) => { const o = S.project.out, per = 60 / o.bpm, b = Math.floor((t - o.bar1) / per + 1e-6); return `bar ${Math.floor(b / 4) + 1}.${((b % 4) + 4) % 4 + 1}`; };
 function rangeText(r) {
   const beats = rangeBeats(r), secs = r.t1 - r.t0;
   const mm = Math.floor(secs / 60), ss = (secs - mm * 60).toFixed(2).padStart(5, "0");
@@ -630,7 +636,7 @@ function rangeText(r) {
 function setRange(r) {
   S.range = r && r.t1 - r.t0 > 0.005 ? r : null;
   if (S.looping) {
-    if (S.range) P.setLoop([S.range.t0, S.range.t1]);
+    if (S.range) P.setLoop([S.range.t0, S.range.t1], S.range.lane);
     else { S.looping = false; P.setLoop(null); }
   }
   drawRanges();
@@ -712,6 +718,7 @@ requestAnimationFrame(tick);
 document.addEventListener("keydown", async (e) => {
   if (e.target.matches("input[type=number], input[type=text]")) return;
   if (e.code === "Escape" && S.screen === "main" && S.range) { setRange(null); return; }
+  if ((e.code === "Delete" || e.code === "Backspace") && S.screen === "main" && S.selClip && !SM.open) { e.preventDefault(); removeClip(S.selClip); return; }
   if (e.code === "Space" && S.screen !== "home") {
     e.preventDefault();
     if (S.screen === "grid") $("#gPlay").click();
@@ -720,6 +727,163 @@ document.addEventListener("keydown", async (e) => {
 });
 window.addEventListener("resize", () => { if (S.screen === "grid") drawGrid(); if (S.screen === "main") drawMain(); });
 
+
+
+// ------------------------------------------------------------ samples lane
+S.clipPeaks = {};   // sid -> { peak, secs, name }
+async function loadClipPeaks(sids) {
+  const want = [...new Set((sids || S.clips.map((c) => c.sid)))];
+  for (const sid of want) {
+    try {
+      const d = await api("GET", `/api/projects/${S.project.id}/samples/${sid}`);
+      S.clipPeaks[sid] = { peak: d.rendered_peak, secs: d.rendered_seconds, name: d.sample.name };
+    } catch (e) { delete S.clipPeaks[sid]; }
+  }
+}
+function clipBoxes(c) {
+  const info = S.clipPeaks[c.sid];
+  if (!info) return [];
+  return Array.from({ length: c.repeats || 1 }, (_, r) => ({ a: c.at + r * info.secs, b: c.at + (r + 1) * info.secs, r }));
+}
+function drawSamplesLane(canvas, t0, t1, o, off) {
+  const { ctx, w, h } = fit(canvas);
+  const strip = 16, px = (t) => ((t - t0) / (t1 - t0)) * w;
+  ctx.fillStyle = "#26282d"; ctx.fillRect(0, 0, w, h);
+  // faint bar lines so you can see where things land
+  const per = 60 / o.bpm, barLen = 4 * per, bars = (t1 - t0) / barLen, every = bars > 64 ? 8 : bars > 24 ? 4 : 1;
+  for (let b = Math.floor((t0 - o.bar1) / barLen); b <= Math.ceil((t1 - o.bar1) / barLen); b++) {
+    if (b % every) continue;
+    ctx.fillStyle = "rgba(255,255,255,.06)"; ctx.fillRect(Math.round(px(o.bar1 + b * barLen)), 0, 1, h);
+  }
+  if (!S.clips.length) {
+    ctx.fillStyle = "#7d8087"; ctx.font = "12px Inter, -apple-system, sans-serif";
+    ctx.fillText("Drag a sample here from the Sampler's list, or use Place on lane", 12, h / 2 + 4);
+    return;
+  }
+  const color = off ? "#5b5e64" : LANE_COLORS.samples;
+  for (const c of S.clips) {
+    const info = S.clipPeaks[c.sid];
+    for (const bx of clipBoxes(c)) {
+      const x0 = px(bx.a), x1 = px(bx.b);
+      if (x1 < 0 || x0 > w) continue;
+      ctx.globalAlpha = bx.r ? 0.78 : 1;
+      ctx.fillStyle = color; ctx.fillRect(x0, 0, x1 - x0, h);
+      ctx.fillStyle = "rgba(0,0,0,.18)"; ctx.fillRect(x0, 0, x1 - x0, strip);
+      ctx.fillStyle = "rgba(0,0,0,.35)"; ctx.fillRect(x0, 0, 1, h);
+      // waveform
+      const pk = info.peak, n = pk.length, top = strip + 3, mid = top + (h - top) / 2, half = (h - top) / 2 - 3;
+      ctx.fillStyle = "rgba(17,18,20,.85)";
+      for (let x = Math.max(0, Math.floor(x0)); x < Math.min(w, x1); x++) {
+        const f0 = (x - x0) / (x1 - x0), f1 = (x + 1 - x0) / (x1 - x0);
+        let m = 0;
+        for (let i = Math.floor(f0 * n); i < Math.min(n, Math.ceil(f1 * n)); i++) m = Math.max(m, pk[i]);
+        const amp = (m / 255) * half;
+        if (amp > 0.3) ctx.fillRect(x, mid - amp, 1, amp * 2);
+      }
+      ctx.globalAlpha = 1;
+      ctx.save(); ctx.beginPath(); ctx.rect(x0, 0, x1 - x0, strip); ctx.clip();
+      ctx.fillStyle = "rgba(17,18,20,.9)"; ctx.font = "600 11px Inter, -apple-system, sans-serif";
+      ctx.fillText(bx.r ? `↻ ${bx.r + 1}` : info.name, x0 + 5, 12); ctx.restore();
+    }
+    if (S.selClip === c.id) {
+      const bxs = clipBoxes(c); if (!bxs.length) continue;
+      const x0 = px(bxs[0].a), x1 = px(bxs[bxs.length - 1].b);
+      ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.strokeRect(x0 + 1, 1, x1 - x0 - 2, h - 2);
+    }
+  }
+}
+function clipAt(t) {
+  for (let i = S.clips.length - 1; i >= 0; i--) {
+    const c = S.clips[i];
+    if (clipBoxes(c).some((b) => t >= b.a && t < b.b)) return c;
+  }
+  return null;
+}
+function attachClipLane(wrap) {
+  wrap.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    const rect = wrap.getBoundingClientRect(), span = mainSpan();
+    const tAt = (x) => S.main.view0 + ((x - rect.left) / rect.width) * span;
+    const t = tAt(e.clientX), c = clipAt(t);
+    if (!c) { S.selClip = null; P.seek(t); selectLane("samples"); drawMain(); return; }
+    S.selClip = c.id;
+    const at0 = c.at, x0 = e.clientX;
+    let moved = false;
+    const move = (ev) => {
+      if (Math.abs(ev.clientX - x0) < 3 && !moved) return;
+      moved = true;
+      const dt = ((ev.clientX - x0) / rect.width) * span;
+      c.at = Math.max(0, snapT(at0 + dt, ev.altKey || e.altKey));
+      drawMain();
+    };
+    const up = async () => {
+      window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up);
+      if (moved) S.clips = await api("PATCH", `/api/projects/${S.project.id}/clips/${c.id}`, { at: c.at });
+      selectClip(c.id);
+    };
+    window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
+    drawMain();
+  });
+  // drop a sample from the Sampler's list
+  wrap.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("text/x-sid")) { e.preventDefault(); e.stopPropagation(); wrap.classList.add("dropping"); } });
+  wrap.addEventListener("dragleave", () => wrap.classList.remove("dropping"));
+  wrap.addEventListener("drop", async (e) => {
+    const sid = e.dataTransfer.getData("text/x-sid");
+    wrap.classList.remove("dropping");
+    if (!sid) return;
+    e.preventDefault(); e.stopPropagation();
+    const rect = wrap.getBoundingClientRect(), span = mainSpan();
+    const t = snapT(S.main.view0 + ((e.clientX - rect.left) / rect.width) * span, e.altKey);
+    await placeClip(sid, t, 1);
+  });
+}
+async function placeClip(sid, at, repeats) {
+  S.clips = await api("POST", `/api/projects/${S.project.id}/clips`, { sid, at: Math.max(0, at), repeats });
+  if (!S.clipPeaks[sid]) await loadClipPeaks([sid]);
+  S.selClip = S.clips[S.clips.length - 1].id;
+  drawMain();
+  if (!SM.open) selectClip(S.selClip);
+}
+function selectSamplesLane() {
+  $$(".lane").forEach((l) => l.classList.toggle("sel", l.dataset.lane === "samples"));
+  const st = S.lanes.samples;
+  $("#dTitle").textContent = "SAMPLES LANE";
+  $("#dSub").textContent = `${S.clips.length} clip${S.clips.length === 1 ? "" : "s"}`;
+  $("#dBody").innerHTML = `
+    <div class="col"><span class="k">ADD</span><span>Open the <b>Sampler</b> and drag a sample from its list onto this lane,<br>or hit <b>Place on lane</b> there. Clips snap to Q; hold alt to place freely.</span></div>
+    <div class="col"><span class="k">EDIT</span><span>Drag a clip to move it · click to select · Delete removes it.</span></div>
+    <div class="col dim"><span class="k">LANE</span>${st.solo ? "solo" : st.mute ? "muted" : "playing"} · ${st.gain_db > 0 ? "+" : ""}${st.gain_db} dB</div>`;
+}
+function selectClip(cid) {
+  const c = S.clips.find((x) => x.id === cid);
+  if (!c) return selectSamplesLane();
+  closeSampler();
+  S.sel = "samples"; S.selClip = cid;
+  $$(".lane").forEach((l) => l.classList.toggle("sel", l.dataset.lane === "samples"));
+  const info = S.clipPeaks[c.sid] || { secs: 0, name: "?" }, per = 60 / S.project.out.bpm;
+  const beats = info.secs / per, whole = Math.abs(beats - Math.round(beats)) < 0.01;
+  $("#dTitle").textContent = "SAMPLES LANE · CLIP";
+  $("#dSub").textContent = info.name;
+  $("#dBody").innerHTML = `
+    <div class="col"><span class="k">POSITION</span><span class="mono big2">${barPos(c.at)}</span><span class="mono dim">${c.at.toFixed(3)} s</span></div>
+    <div class="col"><span class="k">LENGTH</span><span class="mono big2" style="color:${whole ? "#7fe0a5" : ""}">${whole ? Math.round(beats) : beats.toFixed(2)} beats${whole ? " ✓" : ""}</span><span class="mono dim">${info.secs.toFixed(3)} s each</span></div>
+    <div class="col"><span class="k">REPEATS</span><div class="row"><button class="btn sq" id="cRepDown">−</button><b class="mono big2" style="width:36px;text-align:center">${c.repeats}</b><button class="btn sq" id="cRepUp">+</button></div></div>
+    <div class="col"><span class="k">CLIP GAIN</span><label class="slider" style="width:200px"><input type="range" id="cGain" min="-24" max="6" step="0.5" value="${c.gain_db || 0}"><em>${(c.gain_db || 0) > 0 ? "+" : ""}${c.gain_db || 0} dB</em></label></div>
+    <div class="col"><span class="k">&nbsp;</span><button class="btn" id="cEdit">Edit in Sampler</button><button class="btn" id="cDup">Duplicate after</button></div>
+    <div class="col"><span class="k">&nbsp;</span><button class="btn" id="cDel">Remove clip</button></div>`;
+  const patch = async (body) => { S.clips = await api("PATCH", `/api/projects/${S.project.id}/clips/${cid}`, body); drawMain(); selectClip(cid); };
+  $("#cRepUp").onclick = () => patch({ repeats: c.repeats + 1 });
+  $("#cRepDown").onclick = () => c.repeats > 1 && patch({ repeats: c.repeats - 1 });
+  let gT = null;
+  $("#cGain").oninput = (e) => { e.target.nextElementSibling.textContent = `${+e.target.value > 0 ? "+" : ""}${e.target.value} dB`; clearTimeout(gT); gT = setTimeout(() => patch({ gain_db: +e.target.value }), 200); };
+  $("#cEdit").onclick = () => openSampler(c.sid).catch(alertErr);
+  $("#cDup").onclick = () => placeClip(c.sid, c.at + info.secs * c.repeats, c.repeats);
+  $("#cDel").onclick = () => removeClip(cid);
+}
+async function removeClip(cid) {
+  S.clips = await api("DELETE", `/api/projects/${S.project.id}/clips/${cid}`);
+  S.selClip = null; drawMain(); selectSamplesLane();
+}
 
 // ------------------------------------------------------------ sampler
 const SDEF = { start: 0, end: null, fade_in: 0.002, fade_out: 0.005, pitch: 0, mode: "repitch", reverse: false,
@@ -794,9 +958,12 @@ async function loadSample(sid) {
 function sDur() { return SM.data ? SM.data.sample.duration : 1; }
 
 function renderSampler() {
-  $("#sItems").innerHTML = SM.list.length ? SM.list.map((x) => `<button data-sid="${x.id}" class="${x.id === SM.sid ? "on" : ""}"><b>${esc(x.name)}</b><small>${esc(x.label)}</small></button>`).join("")
+  $("#sItems").innerHTML = SM.list.length ? SM.list.map((x) => `<button draggable="true" title="Drag onto the Samples lane" data-sid="${x.id}" class="${x.id === SM.sid ? "on" : ""}"><b>${esc(x.name)}</b><small>${esc(x.label)}</small></button>`).join("")
     : `<span class="dim">Drag on a lane to select a range, then <b>Send to Sampler</b>.</span>`;
-  $$("#sItems button").forEach((b) => (b.onclick = () => loadSample(b.dataset.sid).catch(alertErr)));
+  $$("#sItems button").forEach((b) => {
+    b.onclick = () => loadSample(b.dataset.sid).catch(alertErr);
+    b.ondragstart = (e) => { e.dataTransfer.setData("text/x-sid", b.dataset.sid); e.dataTransfer.effectAllowed = "copy"; };
+  });
   renderPads();
   const has = !!SM.data;
   $$("#sampler .sMain, #sampler .sCtl").forEach((el) => (el.style.opacity = has ? 1 : 0.35));
@@ -906,6 +1073,8 @@ function setP(patch) {
   SM.saveT = setTimeout(async () => {
     const d = await api("PATCH", `/api/projects/${S.project.id}/samples/${SM.sid}`, { params: SM.params });
     SM.data.rendered_seconds = d.rendered_seconds; SM.data.key_shift = d.key_shift;
+    S.clipPeaks[SM.sid] = { peak: d.rendered_peak, secs: d.rendered_seconds, name: d.sample.name };
+    if (S.clips && S.clips.some((c) => c.sid === SM.sid)) drawMain();
     showLen();
     SPlay.load(sUrl(`${SM.sid}_preview.wav`)).catch(() => {});
   }, 220);
@@ -945,6 +1114,17 @@ $$("[data-slice]").forEach((b) => (b.onclick = async () => {
   SM.pads = r.pads; renderPads(); drawSampleWave();
   $("#sKitMsg").textContent = `${r.pads.filter(Boolean).length} slices on the pads`;
 }));
+$("#sPlace").onclick = async () => {
+  if (!SM.data) return;
+  clearTimeout(SM.saveT);
+  const d = await api("PATCH", `/api/projects/${S.project.id}/samples/${SM.sid}`, { params: SM.params });
+  S.clipPeaks[SM.sid] = { peak: d.rendered_peak, secs: d.rendered_seconds, name: d.sample.name };
+  const r = S.range, len = d.rendered_seconds;
+  const at = r ? r.t0 : Math.max(0, barStart(P.now()));
+  const reps = r && SM.params.loop ? Math.max(1, Math.round((r.t1 - r.t0) / len)) : 1;
+  await placeClip(SM.sid, at, reps);
+  $("#sKitMsg").textContent = `Placed at ${barPos(at)}${reps > 1 ? ` × ${reps}` : ""}`;
+};
 $("#sBank").onclick = async () => {
   if (!SM.data) return;
   const r = await api("POST", `/api/projects/${S.project.id}/samples/${SM.sid}/bank`);
@@ -954,6 +1134,7 @@ $("#sDelete").onclick = async () => {
   if (!SM.data || !confirm(`Delete "${SM.data.sample.name}"?`)) return;
   const r = await api("DELETE", `/api/projects/${S.project.id}/samples/${SM.sid}`);
   SM.pads = r.pads; SM.list = SM.list.filter((x) => x.id !== SM.sid); SM.sid = null; SM.data = null;
+  if (r.clips) { S.clips = r.clips; drawMain(); }
   if (SM.list[0]) await loadSample(SM.list[0].id); else renderSampler();
 };
 $("#sKit").onclick = async () => {

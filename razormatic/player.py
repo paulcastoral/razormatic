@@ -34,6 +34,7 @@ class Player:
         self.loaded = None
         self.eqz: dict[str, tuple] = {}   # EQ filter state per lane
         self.loop: tuple[int, int] | None = None   # loop region in samples
+        self.audition: str | None = None             # play only this lane (looping a selection)
         self.stream = None
         self.error = None
         self.sr = audio.SR
@@ -53,7 +54,7 @@ class Player:
     def load(self, key: str, files: dict, grid: tuple[float, float]):
         with self.lock:
             self.playing = False
-        lanes = {name: audio.load(f) for name, f in files.items()}
+        lanes = {name: (f if isinstance(f, np.ndarray) else audio.load(f)) for name, f in files.items()}
         with self.lock:
             self.lanes = lanes
             self.state = {n: self.state.get(n, {}) if self.loaded == key else {} for n in lanes}
@@ -61,7 +62,19 @@ class Player:
             self.pos = min(self.pos, self.length) if self.loaded == key else 0
             self.grid = grid
             self.loop = None if self.loaded != key else self.loop
+            self.audition = None if self.loaded != key else self.audition
             self.loaded = key
+
+    def set_lane_audio(self, name: str, data: np.ndarray | None):
+        """Swap one lane's audio while playing (the samples lane after an edit)."""
+        with self.lock:
+            if data is None:
+                self.lanes.pop(name, None)
+            else:
+                self.lanes[name] = data
+                self.state.setdefault(name, {})
+            self.eqz.pop(name, None)
+            self.length = max((len(d) for d in self.lanes.values()), default=0)
 
     def set(self, **kw):
         with self.lock:
@@ -78,6 +91,8 @@ class Player:
                     self.loop = (int(float(lp[0]) * self.sr), int(min(float(lp[1]) * self.sr, self.length)))
                 else:
                     self.loop = None
+            if "audition" in kw:
+                self.audition = kw["audition"] or None
             if "click" in kw:
                 self.click = bool(kw["click"])
             if "grid" in kw:
@@ -93,9 +108,13 @@ class Player:
         """Mix source samples [a, b) into `out` (len b - a)."""
         n = b - a
         solo = [k for k, v in self.state.items() if v.get("solo")]
+        audition = getattr(self, "audition", None)
         for name, d in self.lanes.items():
             st = self.state.get(name, {})
-            on = (name in solo) if solo else not st.get("mute")
+            if audition and audition in self.lanes:
+                on = name == audition
+            else:
+                on = (name in solo) if solo else not st.get("mute")
             if not on or a >= len(d):
                 continue
             g = 10 ** (st.get("gain_db", 0) / 20)

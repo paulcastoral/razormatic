@@ -172,3 +172,5 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 .selbox.looping{border-color:var(--accent);background:rgba(255,122,46,.2)}
 .selbox.looping span::before{content:"⟳ LOOP  ";color:var(--accent)}
 .btn.looping{border-color:var(--accent);color:var(--accent);background:#2a1d14}
+.lane .canvaswrap.dropping{outline:2px dashed #c4a2ff;outline-offset:-2px}
+.sItems button[draggable=true]{cursor:grab}

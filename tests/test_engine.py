@@ -121,3 +121,23 @@ def test_loop_render_has_no_fades():
     assert looped[0, 0] == 0.5 and looped[-1, 0] == 0.5 and len(looped) == len(x)   # seam untouched
     plain = smp.render(x, {})
     assert plain[0, 0] == 0.0                                                      # one-shots still get fades
+
+
+def test_player_audition_plays_only_one_lane():
+    import threading
+    from razormatic.player import _click
+    p = Player.__new__(Player)
+    p.lock = threading.Lock(); p.sr = 44100; p.state = {}; p.click = False; p.playing = True
+    p.eqz = {}; p.loop = None; p.audition = None; p.grid = (120.0, 0.0); p.pos = 0
+    p._hi, p._lo = _click(44100, 1600), _click(44100, 1000)
+    p.lanes = {"a": np.full((44100, 2), 0.1, np.float32), "b": np.full((44100, 2), 0.2, np.float32)}
+    p.length = 44100
+    out = np.zeros((512, 2), np.float32)
+    p.set(audition="b")
+    p._cb(out, 512, None, None)
+    assert np.allclose(out[:, 0], 0.2)                    # only the looped lane
+    p.set(audition=None)
+    p._cb(out, 512, None, None)
+    assert np.allclose(out[:, 0], 0.3)                    # back to the full mix
+    p.set_lane_audio("c", np.full((88200, 2), 0.05, np.float32))
+    assert p.length == 88200 and "c" in p.lanes           # samples lane swapped in live

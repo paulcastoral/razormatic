@@ -164,7 +164,10 @@ def edit_sample(pid: str, sid: str, body: dict):
     p = get(pid)
     _sample_or_404(p, sid)
     p.update_sample(sid, body.get("params"), body.get("name"))
-    return p.preview(sid)
+    out = p.preview(sid)
+    if any(c["sid"] == sid for c in p.clips()):
+        _sync_samples_lane(p)
+    return out
 
 
 @app.get("/api/projects/{pid}/samples/{sid}")
@@ -178,7 +181,8 @@ def sample(pid: str, sid: str):
 def delete_sample(pid: str, sid: str):
     p = get(pid)
     p.delete_sample(sid)
-    return {"ok": True, "pads": p.pads()}
+    _sync_samples_lane(p)
+    return {"ok": True, "pads": p.pads(), "clips": p.clips()}
 
 
 @app.post("/api/projects/{pid}/samples/{sid}/bank")
@@ -222,6 +226,46 @@ def kit(pid: str, body: dict | None = None):
         raise HTTPException(400, str(e))
 
 
+def _sync_samples_lane(p: Project) -> None:
+    if _player is not None and _player.loaded == f"{p.id}:mix":
+        _player.set_lane_audio("samples", p.sample_lane_audio())
+
+
+@app.get("/api/projects/{pid}/clips")
+def clips(pid: str):
+    return get(pid).clips()
+
+
+@app.post("/api/projects/{pid}/clips")
+def add_clip(pid: str, body: dict):
+    p = get(pid)
+    try:
+        p.add_clip(body["sid"], body["at"], body.get("repeats", 1), body.get("gain_db", 0))
+    except KeyError:
+        raise HTTPException(404, "No such sample")
+    _sync_samples_lane(p)
+    return p.clips()
+
+
+@app.patch("/api/projects/{pid}/clips/{cid}")
+def edit_clip(pid: str, cid: str, body: dict):
+    p = get(pid)
+    try:
+        p.update_clip(cid, **{k: v for k, v in body.items() if k in ("at", "repeats", "gain_db")})
+    except StopIteration:
+        raise HTTPException(404, "No such clip")
+    _sync_samples_lane(p)
+    return p.clips()
+
+
+@app.delete("/api/projects/{pid}/clips/{cid}")
+def delete_clip(pid: str, cid: str):
+    p = get(pid)
+    p.delete_clip(cid)
+    _sync_samples_lane(p)
+    return p.clips()
+
+
 # ------------------------------------------------------------------ player
 @app.post("/api/player/load")
 def player_load(body: dict):
@@ -232,7 +276,10 @@ def player_load(body: dict):
         g = p.meta["grid"]
         grid = (g["bpm"], g["bar1"])
     else:
-        files = p.lane_files()
+        files = dict(p.lane_files())
+        lane = p.sample_lane_audio()
+        if lane is not None:
+            files["samples"] = lane
         o = p.meta["out"]
         grid = (o["bpm"], o["bar1"])
     player().load(f"{p.id}:{which}", files, grid)

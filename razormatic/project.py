@@ -269,6 +269,44 @@ class SamplerMixin:
         o = self.meta.get("out", {})
         return str(smp.export_kit(pads, name or f"{self.meta['name']} kit", bpm=o.get("bpm"), key=o.get("key")))
 
+    def write_djs(self, root: str, name: str | None = None) -> dict:
+        """Write the 16 pads to a DJS-1000 USB stick as a ready-to-load project.
+
+        Each pad is set up the way the pad layout says (mode, Master Tempo). root is the stick's
+        'PIONEER DJ SAMPLER' folder (created if missing). Samples go to Samples/Razormatic/<name>/
+        with their .dat sidecars, the project to Projects/<name>.prj; a project with the same
+        name is kept as <name>.prj.bak first.
+        """
+        from . import djs
+
+        root_path = Path(root)
+        if root_path.name != djs.SAMPLER_DIR or not root_path.parent.is_dir():
+            raise ValueError(f"Not a DJS stick folder: {root}")
+        bpm = float(self.meta.get("out", {}).get("bpm") or 120.0)
+        name = djs.project_name(name or f"{self.meta['name']} kit")
+        work = self.path("exports", "djs", name)
+        if work.exists():
+            shutil.rmtree(work)
+        work.mkdir(parents=True)
+        pads, plan = [], []
+        for i, pad in enumerate(self.pads()[:16]):
+            if not pad:
+                plan.append(None)
+                continue
+            x = smp.render(self.sample_raw(pad["sid"]), pad["params"])[: int(djs.MAX_SECONDS * audio.SR)]
+            seconds = len(x) / audio.SR
+            st = pad if pad.get("mode") else pads_mod.settings(i, pad.get("role"))
+            sp = djs.stick_pad(i + 1, st, seconds, bpm)
+            label = f"{pads_mod.LABEL[pad['role']]} - {pad['name']}" if pad.get("role") in pads_mod.LABEL else pad["name"]
+            fname = f"{i + 1:02d} {smp.safe_name(label)}.wav"
+            audio.save(work / fname, x, subtype="PCM_16")
+            pads.append({**sp, "src": str(work / fname), "fname": fname, "samples": len(x), "bpm": bpm, "name": pad["name"]})
+            plan.append({**sp, "name": pad["name"], "role": pad.get("role"), "seconds": round(seconds, 3)})
+        if not pads:
+            raise ValueError("All 16 pads are empty")
+        r = djs.write_usb(root_path, name, pads, bpm, app=djs.APP_FOLDER)
+        return {**r, "name": name, "bpm": bpm, "plan": plan}
+
     # ---------------------------------------------------------------- samples lane
     def clips(self) -> list:
         return self.meta.setdefault("clips", [])

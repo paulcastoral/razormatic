@@ -2609,6 +2609,28 @@ $("#sKit").onclick = async () => {
   try { const r = await api("POST", `/api/projects/${S.project.id}/kit`, {}); $("#sKitMsg").textContent = `Kit saved with a Pad sheet: ${r.path}`; }
   catch (e) { $("#sKitMsg").textContent = e.message; }
 };
+$("#sDjs").onclick = async () => {
+  const msg = $("#sKitMsg");
+  try {
+    const { sticks } = await api("GET", "/api/djs/sticks");
+    if (!sticks.length) { msg.textContent = "No USB stick found. Plug one in (FAT32 or HFS+) and try again."; return; }
+    let stick = sticks.length === 1 ? sticks[0] : null;
+    if (!stick) {
+      const list = sticks.map((s, i) => `${i + 1}. ${s.volume}${s.ready ? " (DJS stick)" : ""}`).join("\n");
+      stick = sticks[parseInt(prompt(`Which drive?\n${list}`, "1"), 10) - 1];
+      if (!stick) return;
+    }
+    const name = prompt(`Project name on ${stick.volume}:`, `${S.project.name} kit`.slice(0, 32));
+    if (!name) return;
+    if (stick.projects.includes(name.trim()) &&
+        !confirm(`${stick.volume} already has a project called "${name.trim()}". Replace it? The old one is kept as ${name.trim()}.prj.bak.`)) return;
+    msg.textContent = "Writing to the stick…";
+    const r = await api("POST", `/api/projects/${S.project.id}/djs`, { root: stick.root, name });
+    const used = r.plan.filter(Boolean);
+    const n = (m) => used.filter((p) => p.mode === m).length;
+    msg.textContent = `Wrote "${r.name}" to ${stick.volume}: ${used.length} pads (${n("One-Shot")} one-shot, ${n("Gate")} gate, ${n("Loop")} loop) at ${r.bpm} BPM. Eject the stick before moving it to the DJS.`;
+  } catch (e) { msg.textContent = e.message; }
+};
 $("#mSampler").onclick = () => (SM.open ? (closeSampler(), S.sel && selectLane(S.sel)) : openSampler().catch(alertErr));
 
 const PAD_ROLE = { kick: "KICK", snare: "SNR", clap: "CLAP", hat_closed: "CH", hat_open: "OH", shaker: "SHK", perc: "PERC", tom: "TOM",

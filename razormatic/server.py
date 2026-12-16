@@ -408,6 +408,28 @@ def kit(pid: str, body: dict | None = None):
         raise HTTPException(400, str(e))
 
 
+@app.get("/api/djs/sticks")
+def djs_sticks():
+    """Mounted drives, ones that already hold a 'PIONEER DJ SAMPLER' folder first."""
+    from . import djs
+    return {"sticks": djs.usb_roots()}
+
+
+@app.post("/api/projects/{pid}/djs")
+def djs_write(pid: str, body: dict):
+    p = get(pid)
+    from . import djs
+    root = (body or {}).get("root")
+    if root not in {s["root"] for s in djs.usb_roots()}:
+        raise HTTPException(400, "Pick a mounted USB stick")
+    try:
+        return p.write_djs(root, body.get("name"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except OSError as e:
+        raise HTTPException(500, f"Couldn't write to the stick: {e}")
+
+
 _edit_lock = threading.Lock()
 
 

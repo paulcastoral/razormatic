@@ -330,3 +330,64 @@ def test_export_mix_stems_lane_range_normalize(tmp_path, monkeypatch):
     import pytest
     with pytest.raises(ValueError):
         ex.export(p, {"what": "lane", "lane": "nope"}, {})
+
+
+def test_split_deeper_and_join(tmp_path, monkeypatch):
+    from razormatic import deepsep, project as proj, audio as A
+    monkeypatch.setattr(proj, "PROJECTS", tmp_path)
+    sr = A.SR
+    (tmp_path / "t" / "stems").mkdir(parents=True)
+    p = proj.Project(tmp_path / "t")
+    p.meta = {"name": "T", "out": {"stems": ["drums", "bass", "vocals", "other"], "duration": 2.0, "bpm": 120.0, "bar1": 0.0}}
+    for s in p.meta["out"]["stems"]:
+        A.save(p.dir / "stems" / f"{s}.wav", np.zeros((2 * sr, 2), dtype=np.float32))
+
+    def fake_run(kind, wav, out_dir, progress=None):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        files = {}
+        for part, level in (("kick", 0.3), ("snare", 0.2), ("ride", 0.0)):     # no ride in this song
+            f = out_dir / f"{part}.wav"
+            A.save(f, np.full((2 * sr, 2), level, dtype=np.float32))
+            files[part] = f
+        return files
+    monkeypatch.setattr(deepsep, "run", fake_run)
+    keep = p.split_deeper("drums")
+    assert keep == ["drums.kick", "drums.snare"]                       # the empty ride lane is dropped
+    assert p.meta["out"]["stems"] == ["drums.kick", "drums.snare", "bass", "vocals", "other"]
+    lf = p.lane_files()
+    assert lf["drums.kick"] == p.dir / "stems" / "drums" / "kick.wav" and lf["bass"] == p.dir / "stems" / "bass.wav"
+    assert p.lane_label("drums.kick") == "Kick"
+    import pytest
+    with pytest.raises(ValueError):
+        p.split_deeper("bass")                                         # no deeper model for bass
+    p.join_deeper("drums")
+    assert p.meta["out"]["stems"] == ["drums", "bass", "vocals", "other"] and not (p.dir / "stems" / "drums").exists()
+
+
+def test_sections_find_the_song_structure():
+    from razormatic import sections
+    from structured import song
+    y, bpm, truth = song()
+    bar = 240 / bpm
+    found = [(s["kind"], round(s["t0"] / bar)) for s in sections.detect(y, 44100, bpm, 0.0)]
+    assert found == [("Intro", 0), ("Drop", 8), ("Break", 24), ("Build", 32), ("Drop", 36), ("Outro", 52)]
+    # a pop song with a vocal stem gets song names
+    from structured import pop_song
+    y, bpm, truth, stems = pop_song()
+    bar = 240 / bpm
+    found = [(s["name"], round(s["t0"] / bar)) for s in sections.detect(y, 44100, bpm, 0.0, stems)]
+    assert found == [("Intro", 0), ("Verse 1", 4), ("Pre-chorus 1", 12), ("Chorus 1", 16), ("Verse 2", 24),
+                     ("Pre-chorus 2", 32), ("Chorus 2", 36), ("Bridge", 44), ("Chorus 3", 52), ("Outro", 60)]
+    # hand edits are tidied: sorted, no gaps, cover the whole track, unknown kinds fixed
+    c = sections.clean([{"t0": 10, "t1": 20, "kind": "Drop", "name": "Big drop"}, {"t0": 0, "t1": 9, "kind": "Nope"}], 30)
+    assert [(s["t0"], s["t1"], s["kind"]) for s in c] == [(0.0, 9.0, "Verse"), (9.0, 30.0, "Drop")] and c[1]["name"] == "Big drop"
+
+
+def test_warp_when_the_first_beat_is_at_zero():
+    from razormatic.warp import warp_to_grid
+    from structured import pop_song
+    y, bpm, truth, _ = pop_song()
+    beats = np.arange(0, len(y) / 44100 - 0.5, 60 / 112.0)        # first beat exactly at 0:00
+    r = warp_to_grid(y, beats * 1.002, 112.0 / 1.002, 112.0, 0.0)
+    assert r.engine != "none" and r.style == "straight"
+    assert abs(len(r.audio) / 44100 - len(y) / 44100 / 1.002) < 0.05   # stretched onto the grid

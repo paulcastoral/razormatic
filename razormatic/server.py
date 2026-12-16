@@ -10,12 +10,12 @@ import traceback
 import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 import soundfile as sf
 
-from . import audio, stems as stems_mod
+from . import audio, deepsep, stems as stems_mod
 from .player import Player
 from .project import Project
 from .warp import have_rubberband
@@ -64,7 +64,8 @@ def get(pid: str) -> Project:
 # ------------------------------------------------------------------ api
 @app.get("/api/status")
 def status():
-    return {"rubberband": have_rubberband(), "demucs": stems_mod.available(), "player": player().status()}
+    return {"rubberband": have_rubberband(), "demucs": stems_mod.available(), "deeper": deepsep.available(),
+            "player": player().status()}
 
 
 @app.get("/api/projects")
@@ -98,7 +99,7 @@ def reanalyze(pid: str):
 def set_grid(pid: str, body: dict):
     p = get(pid)
     g = p.meta.setdefault("grid", {})
-    for k in ("bpm", "bar1", "key", "mode", "warp"):
+    for k in ("bpm", "bar1", "key", "mode", "warp", "stems"):
         if k in body:
             g[k] = body[k]
     p.save()
@@ -112,6 +113,39 @@ def process(pid: str, body: dict | None = None):
     p = get(pid)
     do_stems = (body or {}).get("stems", True)
     return {"job": job(lambda progress: p.run_process(do_stems, progress) or p.id)}
+
+
+@app.get("/api/projects/{pid}/sections")
+def get_sections(pid: str, redo: bool = False):
+    p = get(pid)
+    if not p.meta.get("out"):
+        raise HTTPException(400, "Warp the track first")
+    return p.sections(redo)
+
+
+@app.put("/api/projects/{pid}/sections")
+def put_sections(pid: str, body: list = Body(...)):
+    return get(pid).set_sections(body)
+
+
+@app.post("/api/projects/{pid}/deeper")
+def split_deeper(pid: str, body: dict):
+    """Split a stem lane deeper: drums -> kick / snare / toms / hats / ride / crash, vocals -> lead / backing."""
+    p = get(pid)
+    lane = body.get("lane", "")
+    if lane not in deepsep.DEEPER or lane not in p.meta.get("out", {}).get("stems", []):
+        raise HTTPException(400, f"The {lane} lane can't be split deeper")
+    return {"job": job(lambda progress: p.split_deeper(lane, progress))}
+
+
+@app.post("/api/projects/{pid}/join")
+def join_deeper(pid: str, body: dict):
+    p = get(pid)
+    try:
+        p.join_deeper(body.get("lane", ""))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return p.summary()
 
 
 @app.post("/api/projects/{pid}/render")

@@ -95,7 +95,14 @@
           <button data-warp="tight" title="Every detected beat is a marker. Only for very loose live playing; can sound like it speeds up and slows down.">Tight</button>
         </div>
         <button class="opt" data-mode="keep"><b>Keep the feel</b><br><span>Leave the original timing.</span></button>
-        <label class="check"><input type="checkbox" id="gStems" checked> Split into 4 stems (Demucs)</label>
+        <div class="wstyle" id="gStems" title="How to split the song into stems">
+          <span class="lbl">STEMS</span>
+          <button data-stems="none" title="Keep the song as one lane">None</button>
+          <button data-stems="fast" title="Demucs: drums, bass, vocals, other. Quickest.">Fast · 4</button>
+          <button data-stems="clean" title="Demucs fine-tuned: the same 4 stems, cleaner, less bleed. About 4x slower.">Clean · 4</button>
+          <button data-stems="six" title="Demucs 6-stem: adds guitar and piano lanes.">6 stems</button>
+        </div>
+        <div class="dim tiny">Split drums into kick / snare / hats, or vocals into lead / backing, later from the lane.</div>
       </div>
       <div class="spacer"></div>
       <button id="gGo" class="btn go">WARP &amp; SPLIT STEMS →</button>
@@ -134,6 +141,7 @@
     <div class="lanehead dim">OVERVIEW</div>
     <div class="canvaswrap ov" id="mOvWrap"><div class="viewbox" id="mViewBox"></div><div class="playhead" id="mOvHead"></div></div>
   </div>
+  <div class="secrow"><div class="lanehead dim" title="Song sections. Click one to rename, change, split or merge it. In edit mode a click selects it.">SECTIONS</div><div class="canvaswrap sec" id="mSecWrap"></div></div>
   <div class="ruler"><div class="lanehead dim" id="lanesHead" title="Minimize / expand all lanes" style="cursor:pointer">LANES ▾</div><div class="canvaswrap rul"><canvas id="mRuler"></canvas></div></div>
   <div id="lanes" class="lanes"></div>
   <div class="detail" id="detail">
@@ -231,6 +239,7 @@
     <div id="xBody"></div>
   </div>
 </div>
+<div id="secMenu" class="secmenu hidden"></div>
 <script src="/static/app.js"></script>
 </body>
 </html>

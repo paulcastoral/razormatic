@@ -214,7 +214,8 @@ async function showHome() {
     const e = S.status;
     $("#engineStatus").innerHTML = [
       ["Rubber Band", e.rubberband, "pitch-locked warping", "brew install rubberband (varispeed fallback)"],
-      ["Demucs", e.demucs, "4-stem split", "not installed: one lane only"],
+      ["Demucs", e.demucs, "stem split", "not installed: one lane only"],
+      ["Split deeper", e.deeper, "kick / snare / hats, lead / backing vocals", "audio-separator not installed"],
       ["Audio out", e.player.available, "plays through the Mac", "browser playback"],
     ].map(([n, ok, yes, no]) => `<span class="${ok ? "ok" : "no"}">${ok ? "✓" : "–"} ${n}: ${ok ? yes : no}</span>`).join("");
   } catch (e) { console.warn(e); }
@@ -307,7 +308,10 @@ function renderMode() {
   $$(".opt").forEach((b) => b.classList.toggle("on", b.dataset.mode === S.project.grid.mode));
   $$("#gWarp button").forEach((b) => b.classList.toggle("on", b.dataset.warp === (S.project.grid.warp || "auto")));
   $("#gWarp").classList.toggle("off", S.project.grid.mode !== "fixed");
+  $$("#gStems button").forEach((b) => b.classList.toggle("on", b.dataset.stems === (S.project.grid.stems || "fast")));
+  $("#gGo").textContent = `${S.project.grid.mode === "fixed" ? "WARP" : "SET UP"}${(S.project.grid.stems || "fast") === "none" ? "" : " & SPLIT STEMS"} →`;
 }
+$$("#gStems button").forEach((b) => (b.onclick = () => setGrid({ stems: b.dataset.stems })));
 $$("#gWarp button").forEach((b) => (b.onclick = () => { setGrid({ warp: b.dataset.warp }); renderMode(); }));
 $$(".opt").forEach((b) => (b.onclick = () => setGrid({ mode: b.dataset.mode })));
 
@@ -459,17 +463,22 @@ $("#gGo").onclick = async () => {
   P.stop(true);
   clearTimeout(saveT);
   await api("PATCH", `/api/projects/${S.project.id}/grid`, S.project.grid);
-  const r = await api("POST", `/api/projects/${S.project.id}/process`, { stems: $("#gStems").checked });
+  const r = await api("POST", `/api/projects/${S.project.id}/process`, { stems: S.project.grid.stems || "fast" });
   try { await runJob(r.job, S.project.grid.mode === "fixed" ? "Warping & splitting stems" : "Splitting stems"); }
   catch (e) { return alertErr(e); }
   await openProject(S.project.id);
 };
 
 // ------------------------------------------------------------ main screen
-const LANE_COLORS = { drums: "#ffb35c", bass: "#6fe0ff", vocals: "#ff8fc8", other: "#7cf0b0", mix: "#c9ccd2", samples: "#c4a2ff", steps: "#ffd84a" };
+const LANE_COLORS = { drums: "#ffb35c", bass: "#6fe0ff", vocals: "#ff8fc8", other: "#7cf0b0", guitar: "#b4e36b", piano: "#a9b4ff",
+  mix: "#c9ccd2", samples: "#c4a2ff", steps: "#ffd84a",
+  // split deeper: shades of the parent's colour
+  "drums.kick": "#ff9a3c", "drums.snare": "#ffc46b", "drums.toms": "#e89a52", "drums.hats": "#ffe08a", "drums.ride": "#f3c98f", "drums.crash": "#ffd7b0",
+  "vocals.lead": "#ff7fbf", "vocals.backing": "#ffb8dc" };
+const DEEPER = { drums: "kick / snare / toms / hats / ride / crash", vocals: "lead / backing vocals" };
 const isStep = (n) => n.startsWith("steps:");
 const stepLane = (n) => (S.steps || []).find((l) => `steps:${l.id}` === n);
-const laneColor = (n) => LANE_COLORS[isStep(n) ? "steps" : n] || "#888";
+const laneColor = (n) => LANE_COLORS[isStep(n) ? "steps" : n] || LANE_COLORS[n.split(".")[0]] || "#888";
 const laneDefaults = () => ({ gain_db: 0, mute: false, solo: false, eq_low: 0, eq_mid: 0, eq_high: 0 });
 
 // Ableton-style clip: lane colour body, name strip, dark mono waveform, quiet bar lines
@@ -533,6 +542,7 @@ async function showMain() {
     if (n !== "mix" && n !== "samples" && !isStep(n)) S.waves[n] = await api("GET", `/api/projects/${p.id}/file/stems/wave_${n}.json`);
   }
   S.clips = await api("GET", `/api/projects/${p.id}/clips`);
+  S.sections = await api("GET", `/api/projects/${p.id}/sections`).catch(() => []);
   S.selClip = null; S.edSel = null;
   S.edInfo = { undo: p.undo || 0, redo: p.redo || 0, clipboard: null };
   await loadClipPeaks();
@@ -553,8 +563,9 @@ function buildLanes(names) {
     const el = document.createElement("div");
     el.className = "lane"; el.dataset.lane = n;
     const st = S.lanes[n], sl = stepLane(n);
-    const title = n === "mix" ? "Full track" : sl ? esc(sl.name) : n[0].toUpperCase() + n.slice(1);
-    el.innerHTML = `<div class="head"><div class="nm"><span class="sw" style="background:${laneColor(n)}"></span><span class="lt">${title}</span><span class="dim" style="font-weight:400;font-size:10px">${n === "mix" ? "" : n === "samples" ? "SAMPLER" : sl ? "STEPS" : "STEM"}</span></div>
+    const part = n.includes(".") ? n.split(".") : null;
+    const title = n === "mix" ? "Full track" : sl ? esc(sl.name) : part ? part[1][0].toUpperCase() + part[1].slice(1) : n[0].toUpperCase() + n.slice(1);
+    el.innerHTML = `<div class="head"><div class="nm"><span class="sw" style="background:${laneColor(n)}"></span><span class="lt">${title}</span><span class="dim" style="font-weight:400;font-size:10px">${n === "mix" ? "" : n === "samples" ? "SAMPLER" : sl ? "STEPS" : part ? part[0].toUpperCase() : "STEM"}</span></div>
       <button class="fold" title="Minimize / expand this lane (click LANES to do all)">▾</button>
       <div class="ctl"><button class="ms mute">M</button><button class="ms solo">S</button><input class="vol" type="range" min="-24" max="6" step="0.5" value="${st.gain_db}" title="gain dB · double-click resets"><span class="mono dim gv">0 dB</span></div>
       <div class="eq">${["low", "mid", "high"].map((b) => `<label title="${b} · double-click resets · all the way down kills it"><span>${b === "low" ? "LO" : b === "mid" ? "MID" : "HI"}</span><input type="range" min="-24" max="6" step="0.5" value="${st[`eq_${b}`] || 0}" data-eq="eq_${b}"><em class="mono">0</em></label>`).join("")}</div></div>
@@ -625,6 +636,7 @@ function drawMain() {
   const t0 = S.main.view0, t1 = t0 + span;
   const ov = $("#mOvWrap");
   drawWave(layer(ov, "w"), S.waves.mix, 0, o.duration, { bg: "#0b0b0c", map: arrMap });
+  drawSections(t0, t1);
   const vb = $("#mViewBox");
   vb.style.left = `${(t0 / o.duration) * 100}%`; vb.style.width = `${Math.min(100, (span / o.duration) * 100)}%`;
   // ruler
@@ -656,8 +668,8 @@ function drawMain() {
     const off = solo ? !st.solo : st.mute;
     if (n === "samples") { drawSamplesLane(layer(wrap, "w"), t0, t1, o, off); continue; }
     if (isStep(n)) { drawStepLane(layer(wrap, "w"), t0, t1, o, off, stepLane(n)); continue; }
-    const label = n === "mix" ? `${S.project.name} (warped)` : `${S.project.name} · ${n}`;
-    drawClipLane(layer(wrap, "w"), S.waves[n] || S.waves.mix, t0, t1, o, LANE_COLORS[n] || "#c9ccd2", label, off);
+    const label = n === "mix" ? `${S.project.name} (warped)` : `${S.project.name} · ${n.replace(".", " › ")}`;
+    drawClipLane(layer(wrap, "w"), S.waves[n] || S.waves.mix, t0, t1, o, laneColor(n), label, off);
   }
   drawRanges();
   drawLoopBand();
@@ -738,6 +750,23 @@ $("#mLoopLen").onchange = () => {
 };
 $("#lanesHead").onclick = () => foldAll();
 $("#mRegrid").onclick = () => { P.stop(true); showGrid(); };
+async function splitDeeper(n) {
+  P.stop(true); updatePlayButtons();
+  const r = await api("POST", `/api/projects/${S.project.id}/deeper`, { lane: n });
+  const parts = await runJob(r.job, `Splitting ${n} deeper`);
+  const keep = S.lanes;
+  await openProject(S.project.id);
+  for (const k of Object.keys(keep)) if (S.lanes[k]) { S.lanes[k] = keep[k]; P.lane(k, keep[k]); }   // lane settings survive
+  buildLanes(Object.keys(S.lanes)); laneChanged(Object.keys(S.lanes)[0]);
+  selectLane(parts[0]);
+  flash(`${n} → ${parts.map((p) => p.split(".")[1]).join(" · ")}`);
+}
+async function joinDeeper(parent) {
+  P.stop(true); updatePlayButtons();
+  await api("POST", `/api/projects/${S.project.id}/join`, { lane: parent });
+  await openProject(S.project.id);
+  selectLane(parent);
+}
 function selectLane(n) {
   S.sel = n;
   closeSampler();
@@ -747,7 +776,8 @@ function selectLane(n) {
   if (n === "samples") return selectSamplesLane();
   $$(".lane").forEach((l) => l.classList.toggle("sel", l.dataset.lane === n));
   const st = S.lanes[n], o = S.project.out, r = S.range && S.range.lane === n ? S.range : null;
-  $("#dTitle").textContent = n === "mix" ? "FULL TRACK" : `STEM · ${n.toUpperCase()}`;
+  $("#dTitle").textContent = n === "mix" ? "FULL TRACK" : `STEM · ${n.replace(".", " › ").toUpperCase()}`;
+  const parent = n.includes(".") ? n.split(".")[0] : null;
   $("#dSub").textContent = r ? "selection" : "drag on the lane to select · alt-drag ignores the grid";
   const pads = [0.25, 0.5, 1, 2, 4, 8, 16, 32].map((b) => `<button class="bsel${r && Math.abs(rangeBeats(r) - b) < 0.01 ? " on" : ""}" data-beats="${b}"><b>${b === 0.25 ? "1/4" : b === 0.5 ? "1/2" : b}</b><span>BEAT</span></button>`).join("");
   $("#dBody").innerHTML = `
@@ -758,7 +788,11 @@ function selectLane(n) {
       <button class="btn${S.looping ? " looping" : ""}" id="dPlaySel" ${r ? "" : "disabled"}>${S.looping ? "■ Release loop" : "⟳ Loop selection"}</button>
     </div>
     <div class="col dim"><span class="k">LANE</span>${st.solo ? "solo" : st.mute ? "muted" : "playing"} · ${st.gain_db > 0 ? "+" : ""}${st.gain_db} dB
-      <a href="/api/projects/${S.project.id}/file/${n === "mix" ? "warped.wav" : `stems/${n}.wav`}" download>${n === "mix" ? "warped.wav" : `${n}.wav`}</a></div>`;
+      <a href="/api/projects/${S.project.id}/file/${n === "mix" ? "warped.wav" : `stems/${n.replace(".", "/")}.wav`}" download>${n === "mix" ? "warped.wav" : `${n}.wav`}</a></div>
+    ${DEEPER[n] ? `<div class="col"><span class="k">SPLIT DEEPER</span><button class="btn" id="dDeeper" title="Runs a second model on this stem. The model downloads once (a few hundred MB).">⇣ Split into ${DEEPER[n]}</button><span class="dim tiny">a minute or two per song on the M2</span></div>` : ""}
+    ${parent ? `<div class="col"><span class="k">SPLIT FROM ${parent.toUpperCase()}</span><button class="btn" id="dJoin">⇡ Join back into ${parent}</button></div>` : ""}`;
+  if ($("#dDeeper")) $("#dDeeper").onclick = () => splitDeeper(n).catch(alertErr);
+  if ($("#dJoin")) $("#dJoin").onclick = () => joinDeeper(parent).catch(alertErr);
   $$(".bsel").forEach((b) => (b.onclick = () => {
     const per = 60 / o.bpm, start = r ? r.t0 : Math.max(0, barStart(P.now()));
     setRange({ lane: n, t0: start, t1: Math.min(o.duration, start + +b.dataset.beats * per) });
@@ -1145,6 +1179,115 @@ async function removeClip(cid) {
   S.clips = await api("DELETE", `/api/projects/${S.project.id}/clips/${cid}`);
   S.selClip = null; drawMain(); selectSamplesLane();
 }
+
+// ------------------------------------------------------------ song sections (rekordbox-style phrases)
+const SEC_COLORS = { Intro: "#5b8def", Verse: "#8b7cf6", "Pre-chorus": "#c084fc", Chorus: "#f25f5c", Bridge: "#2ec4b6",
+  Instrumental: "#f4a259", Build: "#f6c445", Drop: "#ef476f", Break: "#3fa7d6", Outro: "#64748b" };
+const SEC_KINDS = Object.keys(SEC_COLORS);
+S.sections = [];
+// where each section plays in the song, through the edit-mode arrangement (a repeated drop shows twice)
+function secBlocks() {
+  const o = S.project.out, segs = o.arrangement && o.arrangement.length ? o.arrangement : [[0, o.duration]];
+  const out = [];
+  let acc = 0;
+  for (const [src, len] of segs) {
+    S.sections.forEach((s, si) => {
+      const lo = Math.max(s.t0, src), hi = Math.min(s.t1, src + len);
+      if (hi - lo < 1e-3) return;
+      const a = acc + lo - src, b = acc + hi - src, prev = out[out.length - 1];
+      if (prev && prev.si === si && Math.abs(prev.b - a) < 1e-3 && Math.abs(prev.srcEnd - lo) < 1e-3) { prev.b = b; prev.srcEnd = hi; }
+      else out.push({ a, b, si, srcEnd: hi });
+    });
+    acc += len;
+  }
+  return out;
+}
+function drawSections(t0, t1) {
+  const wrap = $("#mSecWrap"); if (!wrap || !S.sections.length) return;
+  const { ctx, w, h } = fit(layer(wrap, "s"));
+  ctx.fillStyle = "#131416"; ctx.fillRect(0, 0, w, h);
+  const px = (t) => ((t - t0) / (t1 - t0)) * w, blocks = secBlocks();
+  ctx.font = "600 11px Inter, -apple-system, sans-serif"; ctx.textBaseline = "middle";
+  for (const bl of blocks) {
+    const s = S.sections[bl.si], x0 = px(bl.a), x1 = px(bl.b);
+    if (x1 < 0 || x0 > w) continue;
+    const c = SEC_COLORS[s.kind] || "#888";
+    ctx.fillStyle = c; ctx.globalAlpha = 0.85;
+    ctx.beginPath(); ctx.roundRect(x0 + 1, 2, Math.max(1, x1 - x0 - 2), h - 4, 4); ctx.fill();
+    ctx.globalAlpha = 1;
+    if (x1 - x0 > 24) {
+      ctx.save(); ctx.beginPath(); ctx.rect(Math.max(0, x0), 0, x1 - Math.max(0, x0) - 3, h); ctx.clip();
+      ctx.fillStyle = "#101114"; ctx.fillText(s.name, Math.max(0, x0) + 7, h / 2 + 0.5); ctx.restore();
+    }
+  }
+  // the same colours as a thin band along the bottom of the overview
+  const ov = $("#mOvWrap"), oc = fit(layer(ov, "sec")), dur = S.project.out.duration;
+  for (const bl of blocks) {
+    oc.ctx.fillStyle = SEC_COLORS[S.sections[bl.si].kind] || "#888";
+    oc.ctx.fillRect((bl.a / dur) * oc.w, oc.h - 4, Math.max(1, ((bl.b - bl.a) / dur) * oc.w - 1), 4);
+  }
+}
+function secAt(e) {
+  const r = $("#mSecWrap").getBoundingClientRect(), t = S.main.view0 + ((e.clientX - r.left) / r.width) * mainSpan();
+  return { t, bl: secBlocks().find((b) => t >= b.a && t < b.b) };
+}
+async function saveSections(secs) {
+  S.sections = await api("PUT", `/api/projects/${S.project.id}/sections`, secs);
+  drawMain();
+}
+$("#mSecWrap").addEventListener("click", (e) => {
+  const { t, bl } = secAt(e); if (!bl) return;
+  if (S.edit) { S.edSel = { t0: bl.a, t1: bl.b }; drawEditSel(); showEditPanel(); return; }
+  openSecMenu(bl, t, e.clientX, e.clientY);
+});
+$("#mSecWrap").addEventListener("dblclick", (e) => {
+  const { bl } = secAt(e); if (!bl || S.edit) return;
+  $("#secMenu").classList.add("hidden");
+  renameSection(bl.si);
+});
+function renameSection(si) {
+  const s = S.sections[si], name = prompt("Section name", s.name);
+  if (name && name.trim()) saveSections(S.sections.map((x, i) => (i === si ? { ...x, name: name.trim() } : x))).catch(alertErr);
+}
+function openSecMenu(bl, t, x, y) {
+  const s = S.sections[bl.si], m = $("#secMenu");
+  const splitAt = arrMap(snapBeat(t, 4));            // the bar you clicked, in the original track
+  const canSplit = splitAt - s.t0 > 0.5 && s.t1 - splitAt > 0.5;
+  m.innerHTML = `<div class="smh"><b>${esc(s.name)}</b><span class="dim">${barPos(bl.a + 1e-3)} → ${barPos(bl.b + 1e-3)}</span></div>
+    <div class="smk">${SEC_KINDS.map((k) => `<button data-k="${k}" class="${k === s.kind ? "on" : ""}"><i style="background:${SEC_COLORS[k]}"></i>${k}</button>`).join("")}</div>
+    <button class="smi" data-a="rename">Rename…</button>
+    <button class="smi" data-a="split" ${canSplit ? "" : "disabled"}>Split at ${barPos(snapBeat(t, 4) + 1e-3)}</button>
+    <button class="smi" data-a="merge" ${bl.si < S.sections.length - 1 ? "" : "disabled"}>Merge with the next section</button>
+    <button class="smi" data-a="select">Select it in edit mode</button>
+    <button class="smi dim" data-a="redetect">Detect all sections again</button>`;
+  m.style.left = `${Math.min(x, innerWidth - 270)}px`; m.style.top = `${y + 10}px`;
+  m.classList.remove("hidden");
+  const close = () => m.classList.add("hidden");
+  const kindName = (k) => { const same = S.sections.filter((x, i) => x.kind === k && i !== bl.si).length; return same ? `${k} ${same + 1}` : k; };
+  m.querySelectorAll("[data-k]").forEach((b) => (b.onclick = () => {
+    const k = b.dataset.k; close();
+    const auto = s.name === s.kind || s.name.startsWith(`${s.kind} `);      // only rename it if the name was automatic
+    saveSections(S.sections.map((x, i) => (i === bl.si ? { ...x, kind: k, name: auto ? kindName(k) : x.name } : x))).catch(alertErr);
+  }));
+  m.querySelector('[data-a="rename"]').onclick = () => { close(); renameSection(bl.si); };
+  m.querySelector('[data-a="split"]').onclick = () => {
+    close();
+    const secs = S.sections.flatMap((x, i) => (i === bl.si ? [{ ...x, t1: splitAt }, { ...x, t0: splitAt, name: kindName(x.kind) }] : [x]));
+    saveSections(secs).catch(alertErr);
+  };
+  m.querySelector('[data-a="merge"]').onclick = () => {
+    close();
+    const secs = S.sections.filter((_, i) => i !== bl.si + 1).map((x, i) => (i === bl.si ? { ...x, t1: S.sections[bl.si + 1].t1 } : x));
+    saveSections(secs).catch(alertErr);
+  };
+  m.querySelector('[data-a="select"]').onclick = () => { close(); if (!S.edit) setEditMode(true); S.edSel = { t0: bl.a, t1: bl.b }; drawEditSel(); showEditPanel(); };
+  m.querySelector('[data-a="redetect"]').onclick = async () => {
+    close();
+    if (!confirm("Detect the sections again? Your section edits will be replaced.")) return;
+    S.sections = await api("GET", `/api/projects/${S.project.id}/sections?redo=true`); drawMain();
+  };
+}
+document.addEventListener("mousedown", (e) => { if (!e.target.closest("#secMenu") && !e.target.closest("#mSecWrap")) $("#secMenu").classList.add("hidden"); });
 
 // ------------------------------------------------------------ top bar, status footer
 function updateStatus() {

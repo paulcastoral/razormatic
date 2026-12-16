@@ -1,4 +1,9 @@
-"""Stem separation with Demucs (htdemucs, 4 stems), run on the M2's GPU when it can."""
+"""Stem separation with Demucs, run on the M2's GPU when it can.
+
+  fast   htdemucs      4 stems  (the default)
+  clean  htdemucs_ft   4 stems, cleaner, about 4x slower (four specialist models)
+  six    htdemucs_6s   6 stems: adds guitar and piano
+"""
 from __future__ import annotations
 
 import logging
@@ -9,8 +14,9 @@ from pathlib import Path
 
 log = logging.getLogger("razormatic")
 
-STEMS = ["drums", "bass", "vocals", "other"]
-MODEL = "htdemucs"
+STEMS = ["drums", "bass", "vocals", "guitar", "piano", "other"]   # lane order
+QUALITY = {"fast": ("htdemucs", "Demucs"), "clean": ("htdemucs_ft", "Demucs fine-tuned"),
+           "six": ("htdemucs_6s", "Demucs 6-stem")}
 
 
 def available() -> bool:
@@ -21,15 +27,18 @@ def available() -> bool:
         return False
 
 
-def separate(wav: Path, out_dir: Path, progress=lambda p, m: None) -> dict[str, Path]:
-    """Split `wav` into drums / bass / vocals / other WAVs inside `out_dir`."""
+def separate(wav: Path, out_dir: Path, progress=lambda p, m: None, quality: str = "fast") -> dict[str, Path]:
+    """Split `wav` into stem WAVs (drums / bass / vocals / other, plus guitar / piano for "six") in `out_dir`."""
+    model, label = QUALITY.get(quality, QUALITY["fast"])
     out_dir.mkdir(parents=True, exist_ok=True)
+    bag = 4 if quality == "clean" else 1      # the fine-tuned model runs four passes, one per stem
+    done = 0
     from .analyze import _device
 
     devices = list(dict.fromkeys([_device(), "cpu"]))
     last = ""
     for dev in devices:
-        cmd = [sys.executable, "-m", "demucs", "-n", MODEL, "-d", dev, "--float32", "-o", str(out_dir), str(wav)]
+        cmd = [sys.executable, "-m", "demucs", "-n", model, "-d", dev, "--float32", "-o", str(out_dir), str(wav)]
         log.info("running %s", " ".join(cmd))
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
         buf = ""
@@ -41,14 +50,18 @@ def separate(wav: Path, out_dir: Path, progress=lambda p, m: None) -> dict[str, 
             if ch in "\r\n":
                 m = re.search(r"(\d+)%\|", buf)
                 if m:
-                    progress(int(m.group(1)) / 100, f"Splitting stems on {dev.upper()}")
+                    pct = int(m.group(1))
+                    if pct == 100:
+                        done = min(bag - 1, done + 1) if bag > 1 else done
+                    part = f" · pass {min(done + 1, bag)} of {bag}" if bag > 1 else ""
+                    progress(min(1.0, (done + pct / 100) / bag), f"Splitting stems on {dev.upper()} · {label}{part}")
                 if buf.strip():
                     last = buf.strip()
                 buf = ""
             else:
                 buf += ch
         if proc.wait() == 0:
-            src = out_dir / MODEL / wav.stem
+            src = out_dir / model / wav.stem
             files = {}
             for s in STEMS:
                 f = src / f"{s}.wav"

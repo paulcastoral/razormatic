@@ -15,6 +15,8 @@ from . import arrange, audio, stems as stems_mod
 from .analyze import analyze
 from . import sampler as smp
 from . import steps as steps_mod
+from . import deepsep
+from . import sections as sections_mod
 from . import export as export_mod
 from .warp import warp_to_grid
 
@@ -466,7 +468,8 @@ class Project(SamplerMixin, StepsMixin, EditMixin):
                 return self.path(name)
         return self.path(self.meta["source"])
 
-    def run_process(self, do_stems: bool = True, progress=lambda p, m: None) -> None:
+    def run_process(self, do_stems: bool | str = True, progress=lambda p, m: None) -> None:
+        """Warp, then split stems. do_stems: False / True (fast) or a quality: fast, clean, six."""
         a, g = self.meta["analysis"], self.meta["grid"]
         progress(0.01, "Loading")
         data = audio.load(self.playback_source())
@@ -487,9 +490,13 @@ class Project(SamplerMixin, StepsMixin, EditMixin):
         (self.path("wave_mix.json")).write_text(json.dumps(audio.rgb_waveform(warped)))
         self.save()
         progress(0.2, "Warped")
+        quality = do_stems if isinstance(do_stems, str) else "fast"
+        do_stems = bool(do_stems) and quality != "none"
         if do_stems and stems_mod.available():
+            shutil.rmtree(self.path("stems"), ignore_errors=True)        # old stems and deeper splits
             files = stems_mod.separate(self.path("warped.wav"), self.path("stems"),
-                                       progress=lambda p, m: progress(0.2 + p * 0.7, m))
+                                       progress=lambda p, m: progress(0.2 + p * 0.7, m), quality=quality)
+            self.meta["out"]["stems_quality"] = quality
             progress(0.92, "Drawing stem waveforms")
             for name, f in files.items():
                 (self.path("stems", f"wave_{name}.json")).write_text(json.dumps(audio.rgb_waveform(audio.load(f))))
@@ -501,10 +508,72 @@ class Project(SamplerMixin, StepsMixin, EditMixin):
         progress(1.0, "Ready")
 
     def lane_files(self) -> dict[str, Path]:
+        """Lane name -> file. A deeper split lane is "parent.part" (e.g. drums.kick -> stems/drums/kick.wav)."""
         out = self.meta.get("out", {})
         if out.get("stems"):
-            return {s: self.path("stems", f"{s}.wav") for s in out["stems"]}
+            return {s: self.path("stems", *s.split(".", 1)[:-1], f"{s.split('.', 1)[-1]}.wav") for s in out["stems"]}
         return {"mix": self.path("warped.wav")}
+
+    # ------------------------------------------------------------ song sections
+    def sections(self, redo: bool = False) -> list:
+        """Intro / verse / build / drop / break / outro, in seconds of the warped track.
+        Worked out the first time they're asked for (or on redo), then kept with any hand edits."""
+        out = self.meta["out"]
+        if out.get("sections") and not redo:
+            return out["sections"]
+        y = _load_cached(self.path("warped.wav"))
+        stems = {}
+        for k in ("drums", "bass", "vocals"):
+            f = self.path("stems", f"{k}.wav")
+            if f.exists():
+                stems[k] = _load_cached(f)
+        out["sections"] = sections_mod.detect(y, audio.SR, out["bpm"], out["bar1"], stems)
+        self.save()
+        return out["sections"]
+
+    def set_sections(self, secs: list) -> list:
+        out = self.meta["out"]
+        out["sections"] = sections_mod.clean(secs, out.get("src_duration", out["duration"]))
+        self.save()
+        return out["sections"]
+
+    def split_deeper(self, lane: str, progress=lambda p, m: None) -> list[str]:
+        """Split a stem lane into parts (drums -> kick / snare / ..., vocals -> lead / backing)."""
+        out = self.meta["out"]
+        kind = deepsep.DEEPER.get(lane)
+        if not kind or lane not in out.get("stems", []):
+            raise ValueError(f"The {lane} lane can't be split deeper")
+        files = deepsep.run(kind, self.path("stems", f"{lane}.wav"), self.path("stems", lane), progress)
+        keep = []
+        for part, f in files.items():
+            y = audio.load(f)
+            if not len(y) or 20 * np.log10(float(np.sqrt(np.mean(y ** 2))) + 1e-12) < -55:
+                f.unlink()                                   # nothing in it (no ride in this song, etc.)
+                continue
+            name = f"{lane}.{part}"
+            self.path("stems", f"wave_{name}.json").write_text(json.dumps(audio.rgb_waveform(y)))
+            keep.append(name)
+        if not keep:
+            raise RuntimeError("The split came out empty")
+        i = out["stems"].index(lane)
+        out["stems"] = out["stems"][:i] + keep + out["stems"][i + 1:]
+        out.setdefault("split", {})[lane] = keep
+        self.save()
+        return keep
+
+    def join_deeper(self, lane: str) -> None:
+        """Put a split lane back together and remove its parts."""
+        out = self.meta["out"]
+        parts = out.get("split", {}).pop(lane, None)
+        if not parts:
+            raise ValueError(f"{lane} isn't split")
+        stems = out["stems"]
+        i = min(stems.index(p) for p in parts if p in stems)
+        out["stems"] = [s for s in stems[:i] if s not in parts] + [lane] + [s for s in stems[i:] if s not in parts]
+        shutil.rmtree(self.path("stems", lane), ignore_errors=True)
+        for p in parts:
+            self.path("stems", f"wave_{p}.json").unlink(missing_ok=True)
+        self.save()
 
     # ------------------------------------------------------------ mixing / export
     def lane_names(self) -> list[str]:
@@ -520,6 +589,8 @@ class Project(SamplerMixin, StepsMixin, EditMixin):
                 return self.step_lane(name[6:])["name"]
             except StopIteration:
                 return "Steps"
+        if "." in name:
+            return name.split(".", 1)[1].capitalize()
         return name.capitalize()
 
     def processed_lane(self, name: str, st: dict, extra: dict | None = None) -> np.ndarray | None:

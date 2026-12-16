@@ -18,9 +18,11 @@ dependencies = [
     "beat-this>=1.0",
     # Stem separation (Razormatic still works without stems if missing)
     "demucs>=4.0.1",
-    # keep torch and torchaudio on the same release (they're built together)
-    "torch==2.8.*",
-    "torchaudio==2.8.*",
+    # More / deeper stems: 6 stems, Demucs fine-tuned, drums -> kick / snare / hats, lead / backing vocals
+    "audio-separator>=0.49",
+    # audio-separator needs torch 2.13+ on Apple Silicon; torchaudio no longer has to match torch exactly
+    "torch>=2.13,<3",
+    "torchaudio>=2.11",
 ]
 
 [project.optional-dependencies]

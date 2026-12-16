@@ -108,7 +108,7 @@ def warp_map(beats: np.ndarray, bpm_detected: float, bpm: float, bar1: float, du
     # guard: strictly increasing, inside the file
     good = np.concatenate([[True], (np.diff(src) > 1e-3) & (np.diff(dst) > 1e-3)])
     src, dst = src[good], dst[good]
-    inside = (src > 0) & (src < duration)
+    inside = (src >= 0) & (src < duration)       # a first beat right at 0:00 counts
     return src[inside], dst[inside], float(new_bar1)
 
 
@@ -141,8 +141,9 @@ def _follow_tempo(src: np.ndarray, rel: np.ndarray, bar1: float, style: str):
 
 def _varispeed(data: np.ndarray, src: np.ndarray, dst: np.ndarray, sr: int) -> np.ndarray:
     dur = len(data) / sr
-    S = np.concatenate([[0.0], src, [dur]])
-    D = np.concatenate([[0.0], dst, [dst[-1] + (dur - src[-1])]])
+    head = [] if src[0] <= 1e-6 else [0.0]
+    S = np.concatenate([head, src, [dur]])
+    D = np.concatenate([head, dst, [dst[-1] + (dur - src[-1])]])
     n_out = int(round(D[-1] * sr))
     t_out = np.arange(n_out) / sr
     t_src = np.interp(t_out, D, S) * sr
@@ -158,7 +159,9 @@ def _rubberband(data: np.ndarray, src: np.ndarray, dst: np.ndarray, sr: int) -> 
 
     dur = len(data) / sr
     end_out = dst[-1] + (dur - src[-1])
-    tmap = [(0, 0)] + [(int(round(s * sr)), int(round(d * sr))) for s, d in zip(src, dst)]
+    tmap = [(int(round(s * sr)), int(round(d * sr))) for s, d in zip(src, dst)]
+    if tmap[0][0] > 0:
+        tmap.insert(0, (0, 0))
     tmap.append((len(data), int(round(end_out * sr))))
     for args in ({"--fine": ""}, {}):
         try:

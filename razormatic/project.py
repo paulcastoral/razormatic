@@ -58,7 +58,7 @@ class SamplerMixin:
         audio.save(self.path("samples", f"{sid}.wav"), raw)
         pitch = smp.detect_pitch(raw)
         s = {"id": sid, "name": name or f"{self.meta['name']} {lane} {bar(t0):.1f}", "lane": lane,
-             "t0": round(t0, 4), "t1": round(t1, 4), "label": label, "duration": round(len(raw) / audio.SR, 4),
+             "t0": round(t0, 6), "t1": round(t1, 6), "label": label, "duration": round(len(raw) / audio.SR, 4),
              "pitch": pitch, "params": {}, "created": time.time()}
         self.samples()[sid] = s
         self.save()
@@ -94,13 +94,17 @@ class SamplerMixin:
         a = p["start"] or 0.0
         b = p["end"] or len(raw) / audio.SR
         seg = raw[int(a * audio.SR): int(b * audio.SR)]
-        pts = smp.slice_points(seg, mode, self.meta["out"]["bpm"], int(division))
+        o = self.meta["out"]
+        # where the song grid falls inside this segment, so grid slices land on beats
+        seg_start = s["t0"] + a
+        offset = (o["bar1"] - seg_start)
+        pts = smp.slice_points(seg, mode, o["bpm"], int(division), grid_offset=offset)
         ends = pts[1:] + [b - a]
         pads = self.pads()
         for i in range(16):
             pads[i] = None
         for i, (st, en) in enumerate(zip(pts, ends)):
-            params = dict(s["params"], start=round(a + st, 4), end=round(a + en, 4))
+            params = dict(s["params"], start=round(a + st, 6), end=round(a + en, 6))
             pads[i] = {"sid": sid, "params": params, "name": f"{s['name']} {i + 1:02d}"}
         self.save()
         return pads

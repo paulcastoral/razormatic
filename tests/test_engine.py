@@ -37,7 +37,7 @@ def test_grid_and_warp_on_drifting_track(tmp_path):
 def test_player_mixes_lanes_and_click():
     p = Player.__new__(Player)  # no audio device needed
     import threading
-    p.lock = threading.Lock(); p.sr = 44100; p.state = {}; p.click = True; p.playing = True; p.pos = 0; p.eqz = {}
+    p.lock = threading.Lock(); p.sr = 44100; p.state = {}; p.click = True; p.playing = True; p.pos = 0; p.eqz = {}; p.loop = None
     from razormatic.player import _click
     p._hi, p._lo = _click(44100, 1600), _click(44100, 1000)
     p.lanes = {"a": np.full((44100, 2), 0.1, np.float32), "b": np.full((44100, 2), 0.2, np.float32)}
@@ -92,3 +92,32 @@ def test_lane_eq_flat_kill_and_blocks():
         part, z = eq3(x[i:i + 1024], {"eq_mid": -6}, zi=z)
         parts.append(part)
     assert np.allclose(np.concatenate(parts), whole, atol=1e-6)
+
+
+def test_player_loops_selection_seamlessly():
+    import threading
+    from razormatic.player import _click
+    p = Player.__new__(Player)
+    p.lock = threading.Lock(); p.sr = 1000; p.state = {}; p.click = False; p.playing = True
+    p.eqz = {}; p.loop = None; p.grid = (120.0, 0.0)
+    p._hi, p._lo = _click(1000, 1600), _click(1000, 1000)
+    ramp = np.stack([np.arange(5000, dtype=np.float32) / 10000] * 2, axis=1)
+    p.lanes = {"a": ramp}; p.length = 5000
+    p.pos = 900
+    p.set(loop=[1.0, 1.5])
+    out = np.zeros((1000, 2), np.float32)
+    p._cb(out, 1000, None, None)
+    v = np.round(out[:, 0] * 10000).astype(int)
+    assert list(v[598:602]) == [1498, 1499, 1000, 1001]   # last sample of the loop, straight back to its first
+    p.set(loop=None)
+    p._cb(out, 1000, None, None)
+    assert p.pos > 1500                                    # released: carries on through the track
+
+
+def test_loop_render_has_no_fades():
+    from razormatic import sampler as smp
+    x = np.full((44100, 2), 0.5, np.float32)
+    looped = smp.render(x, {"loop": True, "attack": 0.1, "release": 0.1})
+    assert looped[0, 0] == 0.5 and looped[-1, 0] == 0.5 and len(looped) == len(x)   # seam untouched
+    plain = smp.render(x, {})
+    assert plain[0, 0] == 0.0                                                      # one-shots still get fades

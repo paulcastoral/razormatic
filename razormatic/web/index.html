@@ -105,6 +105,7 @@
     <div class="chip mono"><span class="dim">POS</span> <b id="mPos">1.1</b></div>
     <label class="dim">view <select id="mZoom"><option value="" hidden>custom</option><option value="8">8 bars</option><option value="16">16 bars</option><option value="32" selected>32 bars</option><option value="64">64 bars</option><option value="0">all</option></select></label>
     <label class="check"><input type="checkbox" id="mClick"> click</label>
+    <label class="dim" title="Selections snap to this. Hold alt to ignore it.">Q <select id="mQuant"><option value="4">1 bar</option><option value="1" selected>1 beat</option><option value="0.5">1/8</option><option value="0.25">1/16</option><option value="0">off</option></select></label>
     <div class="spacer"></div>
     <button id="mSampler" class="btn">Sampler</button>
     <button id="mRegrid" class="btn">Re-grid</button>
@@ -135,7 +136,7 @@
         <div class="canvaswrap swave" id="sWrap"><div class="playhead" id="sHead"></div></div>
         <div class="row wrap">
           <button class="btn accent" id="sPlay">▶ Preview</button>
-          <label class="check"><input type="checkbox" id="sLoop"> loop</label>
+          <label class="check" title="Seamless loop: no fades at the seam, preview loops without a gap"><input type="checkbox" id="sLoop"> loop</label>
           <button class="btn tog" data-p="reverse">Reverse</button>
           <button class="btn tog" data-p="normalize">Normalize</button>
           <span class="dim">Slice:</span>
@@ -196,7 +197,6 @@
   </div>
 </div>
 <audio id="fallbackAudio" preload="auto"></audio>
-<audio id="sampAudio" preload="auto"></audio>
 <script src="/static/app.js"></script>
 </body>
 </html>

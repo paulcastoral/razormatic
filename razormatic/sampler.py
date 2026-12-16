@@ -31,6 +31,7 @@ DEFAULTS = {
     "gain_db": 0.0, "normalize": False,
     "hp": 0.0, "lp": 0.0,               # Hz, 0 = off
     "attack": 0.0, "decay": 0.0, "sustain": 1.0, "release": 0.0,  # seconds / level
+    "loop": False,                      # a loop: no fades or envelope, so the seam stays seamless
 }
 
 
@@ -151,8 +152,11 @@ def render(raw: np.ndarray, p: dict | None, sr: int = SR) -> np.ndarray:
         x = x[::-1].copy()
     x = _pitch(x, float(s["pitch"]), s["mode"], sr)
     x = _filter(x, float(s["hp"]), float(s["lp"]), sr)
-    x = x * _envelope(len(x), s, sr)[:, None]
+    if not s["loop"]:
+        x = x * _envelope(len(x), s, sr)[:, None]
     fi, fo = int(float(s["fade_in"]) * sr), int(float(s["fade_out"]) * sr)
+    if s["loop"]:
+        fi = fo = 0
     if fi:
         k = min(fi, len(x)); x[:k] *= np.linspace(0, 1, k)[:, None]
     if fo:
@@ -166,7 +170,7 @@ def render(raw: np.ndarray, p: dict | None, sr: int = SR) -> np.ndarray:
 
 # ------------------------------------------------------------------ slicing
 def slice_points(x: np.ndarray, mode: str = "transient", bpm: float | None = None,
-                 division: int = 4, max_slices: int = 16, sr: int = SR) -> list[float]:
+                 division: int = 4, max_slices: int = 16, sr: int = SR, grid_offset: float = 0.0) -> list[float]:
     """Start times (seconds, inside the rendered sample) for up to `max_slices` slices.
 
     mode "transient": onsets. mode "grid": every 1/division of a bar at `bpm`.
@@ -174,7 +178,10 @@ def slice_points(x: np.ndarray, mode: str = "transient", bpm: float | None = Non
     dur = len(x) / sr
     if mode == "grid" and bpm:
         step = (60.0 / bpm) * 4 / division
-        pts = list(np.arange(0, dur - 0.01, step))
+        # first grid line at or after the start (grid_offset = where a line falls, in seconds)
+        first = grid_offset % step
+        pts = sorted(set([0.0] + [round(float(t), 6) for t in np.arange(first, dur - 0.01, step)]))
+        pts = [p for i, p in enumerate(pts) if i == 0 or p - pts[i - 1] > 0.01]
     else:
         import librosa
 
@@ -184,7 +191,7 @@ def slice_points(x: np.ndarray, mode: str = "transient", bpm: float | None = Non
         # keep the strongest-separated ones if there are too many
         if len(pts) > max_slices:
             pts = [pts[int(round(i * (len(pts) - 1) / (max_slices - 1)))] for i in range(max_slices)]
-    return [round(float(t), 4) for t in pts[:max_slices]]
+    return [round(float(t), 6) for t in pts[:max_slices]]
 
 
 # ------------------------------------------------------------------ output

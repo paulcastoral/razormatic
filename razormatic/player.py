@@ -33,6 +33,7 @@ class Player:
         self.grid = (120.0, 0.0)   # bpm, bar1 seconds
         self.loaded = None
         self.eqz: dict[str, tuple] = {}   # EQ filter state per lane
+        self.loop: tuple[int, int] | None = None   # loop region in samples
         self.stream = None
         self.error = None
         self.sr = audio.SR
@@ -59,6 +60,7 @@ class Player:
             self.length = max((len(d) for d in lanes.values()), default=0)
             self.pos = min(self.pos, self.length) if self.loaded == key else 0
             self.grid = grid
+            self.loop = None if self.loaded != key else self.loop
             self.loaded = key
 
     def set(self, **kw):
@@ -70,6 +72,12 @@ class Player:
                 self.eqz = {}
             if "playing" in kw:
                 self.playing = bool(kw["playing"]) and self.length > 0
+            if "loop" in kw:
+                lp = kw["loop"]
+                if lp and float(lp[1]) - float(lp[0]) > 0.01:
+                    self.loop = (int(float(lp[0]) * self.sr), int(min(float(lp[1]) * self.sr, self.length)))
+                else:
+                    self.loop = None
             if "click" in kw:
                 self.click = bool(kw["click"])
             if "grid" in kw:
@@ -78,44 +86,60 @@ class Player:
     def status(self) -> dict:
         with self.lock:
             return {"available": self.available, "playing": self.playing, "pos": self.pos / self.sr,
+                "loop": [self.loop[0] / self.sr, self.loop[1] / self.sr] if self.loop else None,
                     "duration": self.length / self.sr, "loaded": self.loaded, "click": self.click, "error": self.error}
+
+    def _mix(self, out: np.ndarray, a: int, b: int) -> None:
+        """Mix source samples [a, b) into `out` (len b - a)."""
+        n = b - a
+        solo = [k for k, v in self.state.items() if v.get("solo")]
+        for name, d in self.lanes.items():
+            st = self.state.get(name, {})
+            on = (name in solo) if solo else not st.get("mute")
+            if not on or a >= len(d):
+                continue
+            g = 10 ** (st.get("gain_db", 0) / 20)
+            m = min(n, len(d) - a)
+            chunk = d[a:a + m]
+            if audio.eq_active(st):
+                chunk, self.eqz[name] = audio.eq3(chunk, st, self.sr, self.eqz.get(name))
+            else:
+                self.eqz.pop(name, None)
+            out[:m] += chunk * g
+        if self.click:
+            bpm, bar1 = self.grid
+            period = 60.0 / bpm * self.sr
+            k = int(np.ceil((a - bar1 * self.sr - len(self._hi)) / period))
+            while True:
+                s = int(round(bar1 * self.sr + k * period))
+                if s >= b:
+                    break
+                snd = self._hi if k % 4 == 0 else self._lo
+                lo, hi = max(s, a), min(s + len(snd), b)
+                if hi > lo:
+                    out[lo - a:hi - a] += snd[lo - s:hi - s, None]
+                k += 1
 
     def _cb(self, out, frames, time_info, status):
         out.fill(0)
         with self.lock:
             if not self.playing:
                 return
-            a, b = self.pos, min(self.pos + frames, self.length)
-            n = b - a
-            solo = [k for k, v in self.state.items() if v.get("solo")]
-            for name, d in self.lanes.items():
-                st = self.state.get(name, {})
-                on = (name in solo) if solo else not st.get("mute")
-                if not on or a >= len(d):
-                    continue
-                g = 10 ** (st.get("gain_db", 0) / 20)
-                m = min(n, len(d) - a)
-                chunk = d[a:a + m]
-                if audio.eq_active(st):
-                    chunk, self.eqz[name] = audio.eq3(chunk, st, self.sr, self.eqz.get(name))
-                else:
-                    self.eqz.pop(name, None)
-                out[:m] += chunk * g
-            if self.click:
-                bpm, bar1 = self.grid
-                period = 60.0 / bpm * self.sr
-                first = int(np.ceil((a - bar1 * self.sr - len(self._hi)) / period))
-                k = first
-                while True:
-                    s = int(round(bar1 * self.sr + k * period))
-                    if s >= b:
-                        break
-                    snd = self._hi if k % 4 == 0 else self._lo
-                    lo, hi = max(s, a), min(s + len(snd), b)
-                    if hi > lo:
-                        out[lo - a:hi - a] += snd[lo - s:hi - s, None]
-                    k += 1
+            done = 0
+            while done < frames:
+                loop = self.loop
+                # inside or before the loop: play up to its end, then jump back to its start
+                end = loop[1] if loop and self.pos < loop[1] else self.length
+                take = min(frames - done, end - self.pos)
+                if take > 0:
+                    self._mix(out[done:done + take], self.pos, self.pos + take)
+                    done += take
+                    self.pos += take
+                if loop and self.pos >= loop[1] and end == loop[1]:
+                    self.pos = loop[0]
+                elif take <= 0:
+                    self.playing = False
+                    break
             np.clip(out, -1, 1, out=out)
-            self.pos = b
             if self.pos >= self.length:
                 self.playing = False

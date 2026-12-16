@@ -169,3 +169,6 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 .lane .eq label.moved em{color:var(--accent)}
 .lane .eq label.kill em{color:#f0a0aa;font-weight:700}
 .lane .eq label.kill input{accent-color:#f06070}
+.selbox.looping{border-color:var(--accent);background:rgba(255,122,46,.2)}
+.selbox.looping span::before{content:"⟳ LOOP  ";color:var(--accent)}
+.btn.looping{border-color:var(--accent);color:var(--accent);background:#2a1d14}

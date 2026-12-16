@@ -37,6 +37,7 @@ const P = {
   playing: false, pos: 0, dur: 0, t0: 0, p0: 0, which: null, fallback: false,
   async load(which) {
     this.stop(true);
+    this.loopR = null; S.looping = false;
     this.which = which;
     this.fallback = !(S.status && S.status.player && S.status.player.available);
     if (this.fallback) {
@@ -49,9 +50,17 @@ const P = {
     this.dur = st.duration; this.pos = st.pos;
     for (const [n, v] of Object.entries(S.lanes)) api("POST", "/api/player", { lane: n, settings: v });
   },
+  loopR: null,
   now() {
     if (this.fallback) return $("#fallbackAudio").currentTime;
-    return this.playing ? this.p0 + (performance.now() - this.t0) / 1000 : this.pos;
+    let t = this.playing ? this.p0 + (performance.now() - this.t0) / 1000 : this.pos;
+    const L = this.loopR;
+    if (this.playing && L && this.p0 < L[1] && t >= L[1]) t = L[0] + ((t - L[0]) % (L[1] - L[0]));
+    return t;
+  },
+  setLoop(r) {
+    this.loopR = r ? [r[0], r[1]] : null;
+    if (!this.fallback) api("POST", "/api/player", { loop: this.loopR }).then((st) => { if (this.playing) { this.p0 = st.pos; this.t0 = performance.now(); } }).catch(() => {});
   },
   async play() {
     if (this.fallback) { $("#fallbackAudio").currentTime = this.pos; await $("#fallbackAudio").play(); this.playing = true; return; }
@@ -554,6 +563,7 @@ $("#lanes").addEventListener("wheel", (e) => {
 }, { passive: false });
 $("#mZoom").onchange = (e) => { S.main.zoomBars = +e.target.value; drawMain(); };
 $("#mClick").onchange = (e) => P.click(e.target.checked);
+$("#mQuant").onchange = (e) => (S.quant = +e.target.value);
 $("#mPlay").onclick = async () => { P.playing ? P.stop() : await P.play(); updatePlayButtons(); };
 $("#mRegrid").onclick = () => { P.stop(true); showGrid(); };
 $("#mRender").onclick = async () => {
@@ -580,25 +590,36 @@ function selectLane(n) {
     <div class="col"><span class="k">BEAT SELECT · from ${r ? "the selection" : "the playhead"}</span><div class="bselgrid">${pads}</div></div>
     <div class="col"><span class="k">&nbsp;</span>
       <button class="btn accent" id="dToSampler" ${r ? "" : "disabled"}>Send to Sampler →</button>
-      <button class="btn" id="dPlaySel" ${r ? "" : "disabled"}>▶ Play selection</button>
+      <button class="btn${S.looping ? " looping" : ""}" id="dPlaySel" ${r ? "" : "disabled"}>${S.looping ? "■ Release loop" : "⟳ Loop selection"}</button>
     </div>
     <div class="col dim"><span class="k">LANE</span>${st.solo ? "solo" : st.mute ? "muted" : "playing"} · ${st.gain_db > 0 ? "+" : ""}${st.gain_db} dB
       <a href="/api/projects/${S.project.id}/file/${n === "mix" ? "warped.wav" : `stems/${n}.wav`}" download>${n === "mix" ? "warped.wav" : `${n}.wav`}</a></div>`;
   $$(".bsel").forEach((b) => (b.onclick = () => {
-    const per = 60 / o.bpm, start = r ? r.t0 : snapT(P.now());
+    const per = 60 / o.bpm, start = r ? r.t0 : Math.max(0, barStart(P.now()));
     setRange({ lane: n, t0: start, t1: Math.min(o.duration, start + +b.dataset.beats * per) });
   }));
   if (r) {
     $("#dToSampler").onclick = () => grabToSampler(r).catch(alertErr);
-    $("#dPlaySel").onclick = async () => { await P.seek(r.t0); if (!P.playing) await P.play(); updatePlayButtons(); };
+    $("#dPlaySel").onclick = async () => {
+      if (S.looping) { S.looping = false; P.setLoop(null); }
+      else {
+        S.looping = true; P.setLoop([r.t0, r.t1]);
+        const t = P.now();
+        if (!P.playing || t < r.t0 || t >= r.t1) await P.seek(r.t0);
+        if (!P.playing) await P.play();
+      }
+      updatePlayButtons(); drawRanges(); selectLane(n);
+    };
   }
 }
 
 // ------------------------------------------------------------ range selection (rekordbox edit-mode style)
-const snapT = (t, alt) => {
-  const o = S.project.out, per = 60 / o.bpm;
-  return alt ? t : o.bar1 + Math.round((t - o.bar1) / per) * per;
+S.quant = 1;   // in beats: 4 = bar, 1 = beat, 0.5, 0.25 = 1/16, 0 = off
+const snapT = (t, alt, q = S.quant) => {
+  const o = S.project.out, step = (60 / o.bpm) * q;
+  return alt || !q ? t : o.bar1 + Math.round((t - o.bar1) / step) * step;
 };
+const barStart = (t) => { const o = S.project.out, bl = (60 / o.bpm) * 4; return o.bar1 + Math.floor((t - o.bar1) / bl + 1e-6) * bl; };
 const rangeBeats = (r) => (r.t1 - r.t0) / (60 / S.project.out.bpm);
 const barPos = (t) => { const o = S.project.out, per = 60 / o.bpm, b = (t - o.bar1) / per; return `bar ${Math.floor(b / 4) + 1}.${((Math.floor(b) % 4) + 4) % 4 + 1}`; };
 function rangeText(r) {
@@ -608,6 +629,10 @@ function rangeText(r) {
 }
 function setRange(r) {
   S.range = r && r.t1 - r.t0 > 0.005 ? r : null;
+  if (S.looping) {
+    if (S.range) P.setLoop([S.range.t0, S.range.t1]);
+    else { S.looping = false; P.setLoop(null); }
+  }
   drawRanges();
   if (r) selectLane(r.lane); else if (S.sel) selectLane(S.sel);
 }
@@ -618,7 +643,7 @@ function drawRanges() {
   const wrap = $(`.lane[data-lane="${r.lane}"] .canvaswrap`), span = mainSpan();
   const l = ((r.t0 - S.main.view0) / span) * 100, w = ((r.t1 - r.t0) / span) * 100;
   const box = document.createElement("div");
-  box.className = "selbox";
+  box.className = `selbox${S.looping ? " looping" : ""}`;
   box.style.left = `${l}%`; box.style.width = `${w}%`;
   box.innerHTML = `<span>${rangeText(r).replace(/ · /g, "<br>")}</span>`;
   wrap.appendChild(box);
@@ -640,7 +665,10 @@ function attachRangeSelect(wrap, lane) {
     };
     const up = (ev) => {
       window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up);
-      if (!moved && !e.shiftKey) { S.range = null; drawRanges(); P.seek(tAt(ev.clientX)); selectLane(lane); return; }
+      if (!moved && !e.shiftKey) {
+        if (S.looping) { S.looping = false; P.setLoop(null); }
+        S.range = null; drawRanges(); P.seek(tAt(ev.clientX)); selectLane(lane); return;
+      }
       if (!moved && e.shiftKey && S.range && S.range.lane === lane) {
         const b = snapT(tAt(ev.clientX), alt); S.range = { lane, t0: Math.min(S.range.t0, b), t1: Math.max(S.range.t1, b) };
       }
@@ -676,6 +704,7 @@ function tick() {
     $("#mPos").textContent = `${Math.floor(beat / 4) + 1}.${((beat % 4) + 4) % 4 + 1}`;
   }
   if (P.fallback && P.playing && $("#fallbackAudio").paused) { P.playing = false; updatePlayButtons(); }
+  if (P.fallback && P.loopR && P.playing) { const au = $("#fallbackAudio"); if (au.currentTime >= P.loopR[1] && au.currentTime < P.loopR[1] + 0.5) au.currentTime = P.loopR[0]; }
   requestAnimationFrame(tick);
 }
 requestAnimationFrame(tick);
@@ -695,6 +724,37 @@ window.addEventListener("resize", () => { if (S.screen === "grid") drawGrid(); i
 // ------------------------------------------------------------ sampler
 const SDEF = { start: 0, end: null, fade_in: 0.002, fade_out: 0.005, pitch: 0, mode: "repitch", reverse: false,
   gain_db: 0, normalize: false, hp: 0, lp: 0, attack: 0, decay: 0, sustain: 1, release: 0 };
+const SPlay = {
+  ctx: null, buf: null, src: null, t0: 0, loop: false, playing: false,
+  async load(url) {
+    this.ctx = this.ctx || new (window.AudioContext || window.webkitAudioContext)();
+    const ab = await (await fetch(url, { cache: "no-store" })).arrayBuffer();
+    this.buf = await this.ctx.decodeAudioData(ab);
+    if (this.playing) this.play();
+  },
+  play() {
+    if (!this.buf) return;
+    this.stop(true);
+    this.ctx.resume();
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.buf; src.loop = this.loop; src.connect(this.ctx.destination);
+    src.onended = () => { if (this.src === src) { this.playing = false; this.src = null; $("#sPlay").textContent = "▶ Preview"; } };
+    src.start(); this.src = src; this.t0 = this.ctx.currentTime; this.playing = true;
+    $("#sPlay").textContent = "■ Stop";
+  },
+  stop(quiet) {
+    if (this.src) { const s = this.src; this.src = null; try { s.stop(); } catch (e) {} }
+    this.playing = false;
+    if (!quiet) $("#sPlay").textContent = "▶ Preview";
+  },
+  setLoop(on) { this.loop = on; if (this.src) this.src.loop = on; },
+  frac() {
+    if (!this.playing || !this.buf) return null;
+    const t = this.ctx.currentTime - this.t0, d = this.buf.duration;
+    return this.loop ? (t % d) / d : Math.min(1, t / d);
+  },
+};
+
 const SM = { open: false, sid: null, data: null, list: [], pads: [], params: {}, saveT: null, busy: false };
 const sp = () => Object.assign({}, SDEF, SM.params);
 const sUrl = (f) => `/api/projects/${S.project.id}/file/samples/${f}?v=${Date.now()}`;
@@ -712,7 +772,7 @@ async function openSampler(sid) {
 }
 function closeSampler() {
   if (!SM.open) return;
-  SM.open = false; $("#sampAudio").pause();
+  SM.open = false; SPlay.stop();
   $("#detail").classList.remove("big"); $("#dBody").classList.remove("hidden"); $("#sampler").classList.add("hidden");
   $("#mSampler").classList.remove("accent");
   requestAnimationFrame(drawMain);
@@ -727,7 +787,8 @@ async function loadSample(sid) {
   SM.sid = sid; SM.data = d; SM.params = Object.assign({}, d.sample.params);
   const i = SM.list.findIndex((x) => x.id === sid);
   if (i >= 0) SM.list[i] = d.sample; else SM.list.unshift(d.sample);
-  $("#sampAudio").pause(); $("#sampAudio").src = sUrl(`${sid}_preview.wav`);
+  SPlay.stop(); SPlay.setLoop(!!SM.params.loop); $("#sLoop").checked = !!SM.params.loop;
+  SPlay.load(sUrl(`${sid}_preview.wav`)).catch(() => {});
   renderSampler();
 }
 function sDur() { return SM.data ? SM.data.sample.duration : 1; }
@@ -744,7 +805,7 @@ function renderSampler() {
   $("#dSub").textContent = smp.label;
   $("#sName").value = smp.name;
   $("#sInfo").textContent = pit ? `root ${pit.note}${pit.cents ? ` ${pit.cents > 0 ? "+" : ""}${pit.cents}¢` : ""}${pit.confidence === "guess" ? " (guess)" : ""}` : "no clear pitch (drums?)";
-  $("#sLen").textContent = `${(SM.data.rendered_seconds || 0).toFixed(2)} s`;
+  showLen();
   const semis = Math.round(p.pitch), cents = Math.round((p.pitch - semis) * 100);
   $("#sPitch").textContent = `${semis > 0 ? "+" : ""}${semis} st`;
   const ks = SM.data.key_shift, key = S.project.out.key;
@@ -774,6 +835,7 @@ function drawSampleWave() {
   const wrap = $("#sWrap"), dur = sDur(), p = sp();
   const c = layer(wrap, "w");
   drawWave(c, SM.data.wave, 0, dur);
+  drawSampleGrid(layer(wrap, "g"), dur);
   const { ctx, w, h } = fit(layer(wrap, "o"));
   const x = (t) => (t / dur) * w, a = x(p.start || 0), b = x(p.end || dur);
   ctx.fillStyle = "rgba(0,0,0,.62)"; ctx.fillRect(0, 0, a, h); ctx.fillRect(b, 0, w - b, h);
@@ -797,6 +859,46 @@ function drawSampleWave() {
   if (p.reverse) { ctx.fillStyle = "#ffb36b"; ctx.fillText("◀ REVERSED", w - 90, h - 6); }
 }
 
+// the song grid inside the grab: red bars, blue beats, faint 16ths
+function sampleGrid(dur) {
+  const o = S.project.out, smp = SM.data.sample, sixteenth = 60 / o.bpm / 4;
+  const k0 = Math.ceil((smp.t0 - o.bar1) / sixteenth - 1e-6), k1 = Math.floor((smp.t0 + dur - o.bar1) / sixteenth + 1e-6);
+  const out = [];
+  for (let k = k0; k <= k1; k++) out.push({ t: o.bar1 + k * sixteenth - smp.t0, k });
+  return out;
+}
+function drawSampleGrid(canvas, dur) {
+  const { ctx, w, h } = fit(canvas);
+  const lines = sampleGrid(dur), showSixteenths = w / Math.max(1, lines.length) > 6;
+  ctx.font = "10px JetBrains Mono, Menlo, monospace";
+  for (const { t, k } of lines) {
+    const x = Math.round((t / dur) * w), bar = ((k % 16) + 16) % 16 === 0, beat = ((k % 4) + 4) % 4 === 0;
+    if (!beat && !showSixteenths) continue;
+    ctx.fillStyle = bar ? "rgba(255,48,48,.9)" : beat ? "rgba(31,163,201,.7)" : "rgba(255,255,255,.12)";
+    ctx.fillRect(x, 0, bar ? 2 : 1, h);
+    if (beat) {
+      const b = Math.floor(k / 4);
+      ctx.fillStyle = bar ? "#ff8a8a" : "#7fc8e0";
+      ctx.fillText(`${Math.floor(b / 4) + 1}.${((b % 4) + 4) % 4 + 1}`, x + 3, 26);
+    }
+  }
+}
+function showLen() {
+  const secs = SM.data.rendered_seconds || 0, beats = secs / (60 / S.project.out.bpm);
+  const whole = Math.abs(beats - Math.round(beats)) < 0.01 && Math.round(beats) > 0;
+  const el = $("#sLen");
+  el.textContent = `${secs.toFixed(3)} s · ${whole ? Math.round(beats) : beats.toFixed(2)} beats${whole ? " ✓" : ""}`;
+  el.style.color = whole ? "#7fe0a5" : SM.params.loop ? "#ffb36b" : "";
+  el.title = whole ? "Exactly on the grid: loops cleanly at the song tempo" : "Not a whole number of beats at the song tempo";
+}
+function snapSample(t, alt) {
+  if (alt || !SM.data) return t;
+  const g = sampleGrid(sDur());
+  let best = t, bd = Infinity;
+  for (const { t: gt } of g) { const d = Math.abs(gt - t); if (d < bd) { bd = d; best = gt; } }
+  return bd < 0.25 ? best : t;
+}
+
 function setP(patch) {
   Object.assign(SM.params, patch);
   renderSampler();
@@ -804,10 +906,8 @@ function setP(patch) {
   SM.saveT = setTimeout(async () => {
     const d = await api("PATCH", `/api/projects/${S.project.id}/samples/${SM.sid}`, { params: SM.params });
     SM.data.rendered_seconds = d.rendered_seconds; SM.data.key_shift = d.key_shift;
-    $("#sLen").textContent = `${d.rendered_seconds.toFixed(2)} s`;
-    const au = $("#sampAudio"), was = !au.paused;
-    au.src = sUrl(`${SM.sid}_preview.wav`);
-    if (was) au.play().catch(() => {});
+    showLen();
+    SPlay.load(sUrl(`${SM.sid}_preview.wav`)).catch(() => {});
   }, 220);
 }
 
@@ -835,14 +935,9 @@ $("#sName").onchange = async (e) => {
   const d = await api("PATCH", `/api/projects/${S.project.id}/samples/${SM.sid}`, { name: e.target.value });
   SM.data.sample = d.sample; const i = SM.list.findIndex((x) => x.id === SM.sid); SM.list[i] = d.sample; renderSampler();
 };
-$("#sPlay").onclick = async () => {
-  const au = $("#sampAudio");
-  if (!au.paused) { au.pause(); au.currentTime = 0; } else { au.loop = $("#sLoop").checked; au.currentTime = 0; await au.play().catch(alertErr); }
-};
-$("#sLoop").onchange = (e) => ($("#sampAudio").loop = e.target.checked);
-$("#sampAudio").addEventListener("play", () => ($("#sPlay").textContent = "■ Stop"));
-$("#sampAudio").addEventListener("pause", () => ($("#sPlay").textContent = "▶ Preview"));
-$("#sampAudio").addEventListener("ended", () => ($("#sPlay").textContent = "▶ Preview"));
+$("#sPlay").onclick = () => (SPlay.playing ? SPlay.stop() : SPlay.play());
+// "loop" is a sample setting: seamless preview, and no fades/envelope so it exports as a clean loop
+$("#sLoop").onchange = (e) => { if (!SM.data) return; SPlay.setLoop(e.target.checked); setP({ loop: e.target.checked }); };
 $$("[data-slice]").forEach((b) => (b.onclick = async () => {
   if (!SM.data) return;
   const v = b.dataset.slice, body = v === "transient" ? { mode: "transient" } : { mode: "grid", division: +v };
@@ -895,9 +990,9 @@ $("#sWrap").addEventListener("mousedown", (e) => {
   const p = sp(), t = tAt(e.clientX), a = p.start || 0, b = p.end || dur;
   const which = Math.abs(t - a) <= Math.abs(t - b) ? "start" : "end";
   const move = (ev) => {
-    const v = tAt(ev.clientX);
-    if (which === "start") SM.params.start = +Math.min(v, (SM.params.end || dur) - 0.01).toFixed(4);
-    else SM.params.end = +Math.max(v, (SM.params.start || 0) + 0.01).toFixed(4);
+    const v = Math.max(0, Math.min(dur, snapSample(tAt(ev.clientX), ev.altKey || e.altKey)));
+    if (which === "start") SM.params.start = +Math.min(v, (SM.params.end || dur) - 0.01).toFixed(6);
+    else SM.params.end = +Math.max(v, (SM.params.start || 0) + 0.01).toFixed(6);
     drawSampleWave();
   };
   move(e);
@@ -907,10 +1002,10 @@ $("#sWrap").addEventListener("mousedown", (e) => {
 
 // sample playhead
 setInterval(() => {
-  const au = $("#sampAudio"), head = $("#sHead");
-  if (!SM.open || !SM.data || au.paused || !au.duration) { head.style.display = "none"; return; }
+  const head = $("#sHead"), fr = SPlay.frac();
+  if (!SM.open || !SM.data || fr === null) { head.style.display = "none"; return; }
   const p = sp(), dur = sDur(), a = p.start || 0, b = p.end || dur;
-  let f = au.currentTime / au.duration; if (p.reverse) f = 1 - f;
+  let f = fr; if (p.reverse) f = 1 - f;
   head.style.display = "block"; head.style.left = `${((a + f * (b - a)) / dur) * 100}%`;
 }, 30);
 window.addEventListener("resize", () => SM.open && drawSampleWave());

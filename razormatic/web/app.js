@@ -819,10 +819,11 @@ $("#mLoop").onclick = () => {
     : (() => { const t0 = Math.max(0, barStart(P.now())); return { t0, t1: Math.min(o.duration, t0 + +$("#mLoopLen").value * bl) }; })();
   setLoopAll(r, true);
 };
-$("#mLoopLen").onchange = () => {
-  if (!S.loopAll || S.range) return;
-  const o = S.project.out, bl = (60 / o.bpm) * 4;
-  setLoopAll({ t0: S.loopAll.t0, t1: Math.min(o.duration, S.loopAll.t0 + +$("#mLoopLen").value * bl) });
+$("#mLoopLen").onchange = () => {       // with a loop running: make it this many bars, from where it starts
+  if (!S.loopAll) return flash(`Loop length ${$("#mLoopLen").selectedOptions[0].text} · press ⟳ Loop`);
+  const o = S.project.out, bl = (60 / o.bpm) * 4, t0 = S.loopAll.t0;
+  if (S.range) setRange(null);
+  setLoopAll({ t0, t1: Math.min(o.duration, t0 + +$("#mLoopLen").value * bl) });
 };
 $("#lanesHead").onclick = () => foldAll();
 $("#mRegrid").onclick = () => { P.stop(true); showGrid(); };
@@ -1068,6 +1069,10 @@ document.addEventListener("keydown", async (e) => {
     if (e.code === "KeyE" && !mod) { setEditMode(!S.edit); return; }
     if (mod && e.code === "KeyZ") { e.preventDefault(); doEdit(e.shiftKey ? "redo" : "undo").catch((err) => flash(err.message)); return; }
     if (!S.edit && mod && e.code === "KeyC" && S.range) { e.preventDefault(); copySelection(e.shiftKey).catch(alertErr); return; }
+    if (!S.edit && mod && e.code === "KeyD" && (S.selClips.size || S.selClip)) {
+      e.preventDefault(); if (!S.selClips.size) setClipSel([S.selClip]); duplicateClips().catch(alertErr); return;
+    }
+    if (!S.edit && e.code === "Escape" && S.selClips.size) { setClipSel([]); drawMain(); if (S.sel) selectLane(S.sel); return; }
     if (S.edit) {
       if (e.code === "Escape" && S.edSel) { S.edSel = null; drawEditSel(); showEditPanel(); return; }
       const op = mod && { KeyC: "copy", KeyX: "cut", KeyV: "paste", KeyD: "repeat" }[e.code];
@@ -1084,7 +1089,9 @@ document.addEventListener("keydown", async (e) => {
     moveLoopTo(L.t0 + dir * by, L.t1 + dir * by);
     return;
   }
-  if ((e.code === "Delete" || e.code === "Backspace") && S.screen === "main" && S.selClip && !SM.open) { e.preventDefault(); removeClip(S.selClip); return; }
+  if ((e.code === "Delete" || e.code === "Backspace") && S.screen === "main" && (S.selClips.size || S.selClip) && !SM.open && !S.edit) {
+    e.preventDefault(); deleteClips(S.selClips.size ? [...S.selClips] : [S.selClip]).catch(alertErr); return;
+  }
   if (e.code === "Space" && S.screen !== "home") {
     e.preventDefault();
     if (S.screen === "grid") $("#gPlay").click();
@@ -1153,7 +1160,7 @@ function drawSamplesLane(canvas, t0, t1, o, off, lane = "samples") {
       ctx.fillStyle = "rgba(17,18,20,.9)"; ctx.font = "600 11px Inter, -apple-system, sans-serif";
       ctx.fillText(bx.r ? `↻ ${bx.r + 1}` : info.name, x0 + 5, 12); ctx.restore();
     }
-    if (S.selClip === c.id) {
+    if (S.selClips.has(c.id) || S.selClip === c.id) {
       const bxs = clipBoxes(c); if (!bxs.length) continue;
       const x0 = px(bxs[0].a), x1 = px(bxs[bxs.length - 1].b);
       ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.strokeRect(x0 + 1, 1, x1 - x0 - 2, h - 2);
@@ -1168,27 +1175,72 @@ function clipAt(t, lane = "samples") {
   }
   return null;
 }
+S.selClips = new Set();
+const selClipList = () => S.clips.filter((c) => S.selClips.has(c.id));
+function setClipSel(ids, primary) {
+  S.selClips = new Set(ids);
+  S.selClip = primary !== undefined ? primary : ids.length ? ids[ids.length - 1] : null;
+}
 function attachClipLane(wrap, lane = "samples") {
   wrap.addEventListener("mousedown", (e) => {
     if (e.button !== 0) return;
     const rect = wrap.getBoundingClientRect(), span = mainSpan();
     const tAt = (x) => S.main.view0 + ((x - rect.left) / rect.width) * span;
-    const t = tAt(e.clientX), c = clipAt(t, lane);
-    if (!c) { S.selClip = null; P.seek(t); selectLane(lane); drawMain(); return; }
-    S.selClip = c.id;
-    const at0 = c.at, x0 = e.clientX;
+    const t = tAt(e.clientX), c = clipAt(t, lane), x0 = e.clientX;
     let moved = false;
+    if (!c) {
+      // empty space: a click seeks, a drag draws a box that selects the clips it touches
+      const keep = e.shiftKey ? [...S.selClips] : [];
+      const box = document.createElement("div"); box.className = "marquee"; wrap.appendChild(box);
+      const move = (ev) => {
+        if (!moved && Math.abs(ev.clientX - x0) < 4) return;
+        moved = true;
+        const a = Math.min(t, tAt(ev.clientX)), b = Math.max(t, tAt(ev.clientX));
+        box.style.left = `${((a - S.main.view0) / span) * 100}%`; box.style.width = `${((b - a) / span) * 100}%`;
+        const hit = laneClips(lane).filter((k) => { const bx = clipBoxes(k); return bx.length && bx[0].a < b && bx[bx.length - 1].b > a; }).map((k) => k.id);
+        setClipSel([...new Set(keep.concat(hit))]);
+        drawMain();
+      };
+      const up = () => {
+        window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up);
+        box.remove();
+        if (!moved) { setClipSel([]); P.seek(t); selectLane(lane); drawMain(); return; }
+        if (S.selClips.size === 1) selectClip(S.selClip); else if (S.selClips.size) showClipGroup(); else selectLane(lane);
+        drawMain();
+      };
+      window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
+      return;
+    }
+    if (e.shiftKey) {                               // shift-click: add / remove one clip
+      const ids = new Set(S.selClips);
+      ids.has(c.id) ? ids.delete(c.id) : ids.add(c.id);
+      setClipSel([...ids], ids.has(c.id) ? c.id : [...ids].pop() || null);
+      drawMain();
+      if (S.selClips.size > 1) showClipGroup(); else if (S.selClip) selectClip(S.selClip); else selectLane(lane);
+      return;
+    }
+    if (!S.selClips.has(c.id)) setClipSel([c.id]);
+    S.selClip = c.id;
+    // dragging moves every selected clip together
+    const group = selClipList(), starts = new Map(group.map((k) => [k.id, k.at]));
     const move = (ev) => {
       if (Math.abs(ev.clientX - x0) < 3 && !moved) return;
       moved = true;
       const dt = ((ev.clientX - x0) / rect.width) * span;
-      c.at = Math.max(0, snapT(at0 + dt, ev.altKey || e.altKey));
+      const lead = Math.max(0, snapT(starts.get(c.id) + dt, ev.altKey || e.altKey)) - starts.get(c.id);
+      const minStart = Math.min(...starts.values());
+      const d = Math.max(-minStart, lead);
+      for (const k of group) k.at = starts.get(k.id) + d;
       drawMain();
     };
     const up = async () => {
       window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up);
-      if (moved) S.clips = await api("PATCH", `/api/projects/${S.project.id}/clips/${c.id}`, { at: c.at });
-      selectClip(c.id);
+      if (moved) {
+        if (group.length === 1) S.clips = await api("PATCH", `/api/projects/${S.project.id}/clips/${c.id}`, { at: c.at });
+        else S.clips = (await api("POST", `/api/projects/${S.project.id}/clips/batch`, { move: group.map((k) => ({ id: k.id, at: k.at })) })).clips;
+      }
+      if (S.selClips.size > 1) showClipGroup(); else selectClip(c.id);
+      drawMain();
     };
     window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
     drawMain();
@@ -1242,8 +1294,10 @@ function selectSamplesLane() {
   $("#dSub").textContent = `${nClips} clip${nClips === 1 ? "" : "s"}`;
   $("#dBody").innerHTML = `
     <div class="col"><span class="k">ADD</span><span>Open the <b>Sampler</b> and drag a sample from its list onto this lane,<br>or hit <b>Place on lane</b> there. Clips snap to Q; hold alt to place freely.</span></div>
-    <div class="col"><span class="k">EDIT</span><span>Drag a clip to move it · click to select · Delete removes it.</span></div>
+    <div class="col"><span class="k">EDIT</span><span>Drag a clip to move it · drag on empty space to box-select several<br>shift-click adds one · ⌘D duplicates · Delete removes</span></div>
+    <div class="col"><span class="k">&nbsp;</span><button class="btn" id="slClear" ${laneClips("samples").length ? "" : "disabled"}>Clear lane</button></div>
     <div class="col dim"><span class="k">LANE</span>${st.solo ? "solo" : st.mute ? "muted" : "playing"} · ${st.gain_db > 0 ? "+" : ""}${st.gain_db} dB</div>`;
+  $("#slClear").onclick = () => clearClipLane("samples").catch(alertErr);
 }
 function selectClip(cid) {
   const c = S.clips.find((x) => x.id === cid);
@@ -1251,6 +1305,7 @@ function selectClip(cid) {
   closeSampler(); setDetailBig(false);
   const lane = c.lane || "samples";
   S.sel = lane; S.selClip = cid;
+  if (!S.selClips.has(cid) || S.selClips.size > 1) S.selClips = new Set([cid]);
   $$(".lane").forEach((l) => l.classList.toggle("sel", l.dataset.lane === lane));
   const info = S.clipPeaks[c.sid] || { secs: 0, name: "?" }, per = 60 / S.project.out.bpm;
   const beats = info.secs / per, whole = Math.abs(beats - Math.round(beats)) < 0.01;
@@ -1272,10 +1327,56 @@ function selectClip(cid) {
   $("#cDup").onclick = () => placeClip(c.sid, c.at + info.secs * c.repeats, c.repeats, lane);
   $("#cDel").onclick = () => removeClip(cid);
 }
+function showClipGroup() {
+  const list = selClipList();
+  if (!list.length) return;
+  closeSampler(); setDetailBig(false);
+  const lanes = [...new Set(list.map((c) => c.lane || "samples"))];
+  S.sel = lanes[0];
+  $$(".lane").forEach((l) => l.classList.toggle("sel", lanes.includes(l.dataset.lane)));
+  const a = Math.min(...list.map((c) => c.at)), b = Math.max(...list.map((c) => { const bx = clipBoxes(c); return bx.length ? bx[bx.length - 1].b : c.at; }));
+  $("#dTitle").textContent = `${list.length} CLIPS SELECTED`;
+  $("#dSub").textContent = "drag one to move them all · shift-click adds or removes one";
+  $("#dBody").innerHTML = `
+    <div class="col"><span class="k">SPAN</span><span class="mono big2">${barPos(a)} → ${barPos(b)}</span><span class="mono dim">${rangeText({ t0: a, t1: b }).split(" · ")[0]}</span></div>
+    <div class="col"><span class="k">&nbsp;</span><button class="btn" id="gDup" title="⌘D">Duplicate after (⌘D)</button><button class="btn" id="gDel" title="Delete / Backspace">Delete ${list.length} clips (⌫)</button></div>
+    <div class="col"><span class="k">&nbsp;</span><button class="btn" id="gNone">Clear selection (Esc)</button></div>`;
+  $("#gDup").onclick = () => duplicateClips().catch(alertErr);
+  $("#gDel").onclick = () => deleteClips().catch(alertErr);
+  $("#gNone").onclick = () => { setClipSel([]); drawMain(); selectLane(lanes[0]); };
+}
+async function deleteClips(ids) {
+  ids = ids || [...S.selClips];
+  if (!ids.length) return;
+  const lane = (S.clips.find((c) => c.id === ids[0]) || {}).lane || "samples";
+  S.clips = (await api("POST", `/api/projects/${S.project.id}/clips/batch`, { delete: ids })).clips;
+  setClipSel([]); drawMain(); selectLane(lane);
+  flash(`Deleted ${ids.length} clip${ids.length === 1 ? "" : "s"}`);
+}
+// ⌘D: the selected clips again, right after themselves (on the next beat or bar), and select the copies
+async function duplicateClips() {
+  const list = selClipList();
+  if (!list.length) return;
+  const per = 60 / S.project.out.bpm;
+  const a = Math.min(...list.map((c) => c.at)), b = Math.max(...list.map((c) => { const bx = clipBoxes(c); return bx.length ? bx[bx.length - 1].b : c.at; }));
+  // short picks repeat by the beat; anything longer than two beats repeats by whole bars
+  const unit = b - a > 2 * per + 1e-3 ? 4 * per : per;
+  const shift = Math.max(unit, Math.ceil((b - a) / unit - 1e-3) * unit);
+  const r = await api("POST", `/api/projects/${S.project.id}/clips/batch`, {
+    add: list.map((c) => ({ sid: c.sid, at: c.at + shift, repeats: c.repeats, gain_db: c.gain_db || 0, lane: c.lane || "samples" })) });
+  S.clips = r.clips; setClipSel(r.added); drawMain();
+  if (r.added.length === 1) selectClip(r.added[0]); else showClipGroup();
+}
+async function clearClipLane(lane) {
+  const ids = laneClips(lane).map((c) => c.id);
+  if (!ids.length) return;
+  if (!confirm(`Remove all ${ids.length} clip${ids.length === 1 ? "" : "s"} from this lane? (The samples stay in the Sampler.)`)) return;
+  await deleteClips(ids);
+}
 async function removeClip(cid) {
   const lane = (S.clips.find((c) => c.id === cid) || {}).lane || "samples";
   S.clips = await api("DELETE", `/api/projects/${S.project.id}/clips/${cid}`);
-  S.selClip = null; drawMain(); selectLane(lane);
+  S.selClip = null; S.selClips = new Set(); drawMain(); selectLane(lane);
 }
 // ------------------------------------------------------------ copy lanes: a selection copied onto a lane under its stem
 async function copySelection(newLane) {
@@ -1303,7 +1404,8 @@ function selectCopyLane(n) {
     <div class="col"><span class="k">ADD</span><span>Select part of <b>${esc(laneTitle(l.parent))}</b> and hit <b>⎘ Copy</b> (⌘C): it lands here, right under the original.<br>Shift-copy starts another copy lane.</span></div>
     <div class="col"><span class="k">EDIT</span><span>Drag a copy to move it · click it for repeats, gain, or to edit it in the Sampler · Delete removes it.</span></div>
     <div class="col dim"><span class="k">LANE</span>${st.solo ? "solo" : st.mute ? "muted" : "playing"} · ${st.gain_db > 0 ? "+" : ""}${st.gain_db} dB</div>
-    <div class="col"><span class="k">&nbsp;</span><button class="btn" id="clDel">Delete this lane</button></div>`;
+    <div class="col"><span class="k">&nbsp;</span><button class="btn" id="clClear" ${clips.length ? "" : "disabled"}>Clear lane</button><button class="btn" id="clDel">Delete this lane</button></div>`;
+  $("#clClear").onclick = () => clearClipLane(n).catch(alertErr);
   $("#clDel").onclick = async () => {
     if (clips.length && !confirm(`Delete "${l.name}" and its ${clips.length} cop${clips.length === 1 ? "y" : "ies"}?`)) return;
     const res = await api("DELETE", `/api/projects/${S.project.id}/copy/${l.id}`);

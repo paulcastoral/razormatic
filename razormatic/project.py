@@ -250,6 +250,20 @@ class SamplerMixin:
         self.meta["clips"] = [c for c in self.clips() if c["id"] != cid]
         self.save()
 
+    def clip_batch(self, delete: list | None = None, move: list | None = None, add: list | None = None) -> list:
+        """Several clip changes at once (box-selected clips): delete ids, move [{id, at}], add clips."""
+        gone = set(delete or [])
+        self.meta["clips"] = [c for c in self.clips() if c["id"] not in gone]
+        for m in move or []:
+            c = next((c for c in self.clips() if c["id"] == m["id"]), None)
+            if c:
+                c["at"] = round(max(0.0, float(m["at"])), 6)
+        made = []
+        for a in add or []:
+            made.append(self.add_clip(a["sid"], a["at"], a.get("repeats", 1), a.get("gain_db", 0.0), a.get("lane", "samples")))
+        self.save()
+        return made
+
     def rendered_sample(self, sid: str, params: dict | None = None) -> np.ndarray:
         """Rendered sample (or a pad's slice of it, given its params), cached until the settings change."""
         params = params if params is not None else self.samples()[sid]["params"]

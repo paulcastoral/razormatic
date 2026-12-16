@@ -330,3 +330,4 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 .bkrow span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bkrow em{font-style:normal;font-size:11px}
 .bkrow input{accent-color:var(--accent)}
+.canvaswrap .marquee{position:absolute;top:2px;bottom:2px;background:rgba(255,255,255,.1);border:1px dashed rgba(255,255,255,.7);border-radius:3px;pointer-events:none;z-index:5}

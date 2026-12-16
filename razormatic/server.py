@@ -543,6 +543,18 @@ def edit_clip(pid: str, cid: str, body: dict):
     return p.clips()
 
 
+@app.post("/api/projects/{pid}/clips/batch")
+def clip_batch(pid: str, body: dict):
+    """Delete / move / add several clips in one go: {delete: [ids], move: [{id, at}], add: [{sid, at, ...}]}."""
+    p = get(pid)
+    try:
+        made = p.clip_batch(body.get("delete"), body.get("move"), body.get("add"))
+    except KeyError as e:
+        raise HTTPException(400, f"Unknown sample or lane {e}")
+    _sync_samples_lane(p)
+    return {"clips": p.clips(), "added": [c["id"] for c in made]}
+
+
 @app.delete("/api/projects/{pid}/clips/{cid}")
 def delete_clip(pid: str, cid: str):
     p = get(pid)

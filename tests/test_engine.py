@@ -456,3 +456,15 @@ def test_import_loops_and_one_shots(tmp_path):
     ks = p.import_sample(tmp_path / "Kick 01.wav")
     assert ks["loop"] is None and ks["params"] == {} and ks["label"].startswith("Imported one-shot")
     assert smp.loop_info(st(loop[:int(8 * beat * sr)]), "Break 98bpm")["bpm"] == 98.0
+
+
+def test_clip_batch(tmp_path):
+    from razormatic import project as proj, audio as A
+    (tmp_path / "t" / "samples").mkdir(parents=True)
+    p = proj.Project(tmp_path / "t")
+    p.meta = {"name": "T", "out": {"bpm": 120.0, "bar1": 0.0, "duration": 10.0}}
+    A.save(tmp_path / "hit.wav", np.full((4410, 2), 0.2, dtype=np.float32))
+    sid = p.import_sample(tmp_path / "hit.wav")["id"]
+    ids = [p.add_clip(sid, t)["id"] for t in (0.0, 0.5, 1.0)]
+    made = p.clip_batch(delete=ids[:2], move=[{"id": ids[2], "at": 2.0}], add=[{"sid": sid, "at": 3.0}, {"sid": sid, "at": 3.5}])
+    assert sorted(c["at"] for c in p.clips()) == [2.0, 3.0, 3.5] and len(made) == 2

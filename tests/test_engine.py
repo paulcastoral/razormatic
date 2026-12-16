@@ -418,3 +418,16 @@ def test_copy_a_selection_to_a_lane_under_it(tmp_path):
     assert p.lane_label(r3["lane"]) == "Vocals copy 2"
     p.delete_copy_lane(lane[5:])
     assert len(p.copy_lanes()) == 1 and all(c["lane"] != lane for c in p.clips())
+
+
+def test_warp_preview_and_plan(tmp_path):
+    from razormatic.warp import warp_map, warp_segment
+    from structured import pop_song
+    y, bpm, truth, _ = pop_song()
+    sr = 44100
+    beats = np.arange(0, (len(y) / sr - 1) / 1.01, 60 / bpm) * 1.01   # the track runs 1% slow
+    src, dst, b1 = warp_map(beats, bpm / 1.01, bpm, 0.0, len(y) / sr, "straight")
+    bar = 240 / bpm
+    s0, s1 = float(np.interp(4 * bar, dst, src)), float(np.interp(12 * bar, dst, src))
+    seg = warp_segment(y, src, dst, s0, s1, sr)
+    assert abs(len(seg) / sr - 8 * bar) < 0.01                     # 8 bars on the grid exactly

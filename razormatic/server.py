@@ -108,6 +108,36 @@ def set_grid(pid: str, body: dict):
     return g
 
 
+@app.get("/api/projects/{pid}/warp-plan")
+def warp_plan(pid: str, style: str = "auto", bpm: float | None = None, bar1: float | None = None):
+    p = get(pid)
+    g = p.meta["grid"]
+    return p.warp_plan(style, bpm or g["bpm"], g["bar1"] if bar1 is None else bar1)
+
+
+@app.post("/api/projects/{pid}/warp-preview")
+def warp_preview(pid: str, body: dict):
+    """Play 8 warped bars from the playhead through the speakers (looping), to hear a warp style."""
+    p = get(pid)
+    g = p.meta["grid"]
+    if body.get("stop"):
+        player().preview_stop()
+        return {"ok": True}
+    try:
+        y = p.warp_preview(body.get("style", "auto"), float(body.get("bpm") or g["bpm"]),
+                           float(g["bar1"] if body.get("bar1") is None else body["bar1"]),
+                           float(body.get("at", 0)), int(body.get("bars", 8)))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if body.get("wav") or not player().status().get("available"):
+        buf = io.BytesIO()
+        sf.write(buf, y, audio.SR, format="WAV", subtype="PCM_16")
+        return Response(buf.getvalue(), media_type="audio/wav", headers={"Cache-Control": "no-store"})
+    player().set(playing=False)
+    player().preview(y, loop=True)
+    return {"ok": True, "seconds": round(len(y) / audio.SR, 3)}
+
+
 @app.post("/api/projects/{pid}/process")
 def process(pid: str, body: dict | None = None):
     p = get(pid)

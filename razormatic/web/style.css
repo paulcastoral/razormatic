@@ -316,3 +316,8 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 .ovgrip:hover::after,.ovgrip.drag::after{background:var(--accent)}
 .lane.child .head{padding-left:18px;background:linear-gradient(90deg,rgba(255,255,255,.03),transparent)}
 .lane.child .head .nm .lt{font-weight:600}
+.lane .deep{position:absolute;top:5px;right:30px;height:19px;padding:0 6px;border:1px solid var(--line2);border-radius:5px;background:var(--panel2);color:#c9ccd2;cursor:pointer;font-size:10px;font-weight:600;letter-spacing:.02em}
+.lane .deep:hover{border-color:var(--accent);color:var(--accent)}
+.lane.folded .deep{top:7px}
+.wprev{display:flex;align-items:center;gap:8px;margin:0 0 6px}
+.wprev.off{opacity:.35;pointer-events:none}

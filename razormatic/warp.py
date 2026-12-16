@@ -189,3 +189,28 @@ def warp_to_grid(data: np.ndarray, beats, bpm_detected: float, bpm: float, bar1:
         except Exception as e:
             log.warning("Rubber Band failed (%s); using varispeed", e)
     return WarpResult(_varispeed(data, src, dst, sr), bpm, new_bar1, "varispeed", info["style"], wob)
+
+
+def warp_segment(data: np.ndarray, src: np.ndarray, dst: np.ndarray, s0: float, s1: float, sr: int = SR) -> np.ndarray:
+    """Warp just src[s0..s1] with the same markers as the whole song (for a quick preview)."""
+    inner = (src > s0 + 1e-3) & (src < s1 - 1e-3)
+    S = np.concatenate([[s0], src[inner], [s1]])
+    D = np.interp(S, src, dst)
+    if len(src) >= 2:        # outside the markers, carry on at the end ratios
+        for i, t in ((0, s0), (-1, s1)):
+            if t < src[0]:
+                D[i] = dst[0] - (src[0] - t) * (dst[1] - dst[0]) / (src[1] - src[0])
+            elif t > src[-1]:
+                D[i] = dst[-1] + (t - src[-1]) * (dst[-1] - dst[-2]) / (src[-1] - src[-2])
+    piece = data[int(s0 * sr):int(s1 * sr)]
+    S, D = S - S[0], D - D[0]
+    n_out = int(round(D[-1] * sr))
+    if have_rubberband():
+        try:
+            import pyrubberband as pyrb
+            tmap = [(int(round(a * sr)), int(round(b * sr))) for a, b in zip(S[:-1], D[:-1])]
+            tmap.append((len(piece), n_out))
+            return pyrb.timemap_stretch(piece, sr, tmap, rbargs={"--fine": ""}).astype(np.float32)[:n_out]
+        except Exception as e:
+            log.warning("Rubber Band preview failed (%s); using varispeed", e)
+    return _varispeed(piece, S[1:], D[1:], sr)[:n_out]

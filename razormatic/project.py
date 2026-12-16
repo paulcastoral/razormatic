@@ -540,6 +540,50 @@ class Project(SamplerMixin, StepsMixin, EditMixin):
         self.save()
         progress(1.0, "Ready")
 
+    # ------------------------------------------------------------ warp preview (Grid check)
+    def warp_plan(self, style: str, bpm: float, bar1: float) -> dict:
+        """What a warp style would do, before warping: markers, and the original tempo between them."""
+        from .warp import warp_map, wobble
+        a = self.meta["analysis"]
+        info: dict = {}
+        src, dst, new_bar1 = warp_map(np.asarray(a["beats"]), a["bpm_detected"], bpm, bar1, a["duration"], style, info)
+        tempo = []
+        if len(src) >= 2:
+            r = np.diff(dst) / np.diff(src)                 # >1: that stretch gets slowed down
+            tempo = [[round(float(src[i]), 3), round(float(src[i + 1]), 3), round(float(bpm * r[i]), 3)] for i in range(len(r))]
+        return {"style": info.get("style", style), "wobble": round(wobble(src, dst), 3), "markers": len(src),
+                "tempo": tempo, "bpm_detected": a["bpm_detected"]}
+
+    def warp_preview(self, style: str, bpm: float, bar1: float, at: float, bars: int = 8, click: bool = True) -> np.ndarray:
+        """`bars` bars from `at` (seconds in the original), warped with `style`, clicks on the grid."""
+        from .warp import warp_map, warp_segment
+        a = self.meta["analysis"]
+        data = _load_cached(self.playback_source())
+        src, dst, new_bar1 = warp_map(np.asarray(a["beats"]), a["bpm_detected"], bpm, bar1, a["duration"], style)
+        if len(src) < 2:
+            raise ValueError("Not enough beats to warp")
+        bar = 240.0 / bpm
+        d_at = float(np.interp(at, src, dst))
+        d0 = new_bar1 + np.floor((d_at - new_bar1) / bar + 1e-6) * bar          # start on a bar line
+        d0 = max(d0, float(dst[0]) if d0 < 0 else d0)
+        d1 = d0 + bars * bar
+        s0, s1 = float(np.interp(d0, dst, src)), float(np.interp(d1, dst, src))
+        s0, s1 = max(0.0, s0), min(len(data) / audio.SR, s1)
+        if s1 - s0 < 0.5:
+            raise ValueError("Move the playhead into the song first")
+        y = warp_segment(data, src, dst, s0, s1, audio.SR).astype(np.float32).copy()
+        if click:
+            tk = np.arange(int(0.03 * audio.SR)) / audio.SR
+            for k in range(bars * 4 + 1):
+                i = int(round(k * bar / 4 * audio.SR))
+                if i >= len(y):
+                    break
+                f = 1500 if k % 4 == 0 else 1000
+                c = (np.sin(2 * np.pi * f * tk) * np.exp(-tk * 120) * 0.35).astype(np.float32)
+                m = min(len(c), len(y) - i)
+                y[i:i + m] += c[:m, None]
+        return np.clip(y, -1, 1)
+
     def lane_files(self) -> dict[str, Path]:
         """Lane name -> file. A deeper split lane is "parent.part" (e.g. drums.kick -> stems/drums/kick.wav)."""
         out = self.meta.get("out", {})

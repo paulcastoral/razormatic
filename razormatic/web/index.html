@@ -68,7 +68,7 @@
         </div>
       </div>
       <div class="card">
-        <div class="row"><b class="h">TEMPO ACROSS THE TRACK</b><span class="dim">each two bars' real tempo vs. the straight grid</span></div>
+        <div class="row"><b class="h">TEMPO ACROSS THE TRACK</b><span class="dim">grey bars: the song's real tempo, every two bars · <span style="color:#ff9a3c">orange line: what the warp will follow</span> (flat = steady, spikes = speeding up and slowing down)</span></div>
         <div class="canvaswrap drift"><canvas id="gDrift"></canvas></div>
       </div>
     </main>
@@ -94,6 +94,7 @@
           <button data-warp="smooth" title="Follows a smoothed tempo curve, one marker per bar, ignoring beats that are off. For live drummers who drift.">Smooth</button>
           <button data-warp="tight" title="Every detected beat is a marker. Only for very loose live playing; can sound like it speeds up and slows down.">Tight</button>
         </div>
+        <div class="wprev" id="gWarpPrevRow"><button class="btn" id="gWarpPrev" title="Warps 8 bars from the playhead with this style and loops them with a click. Click another style while it plays to compare.">▶ Preview 8 bars</button><span id="gWarpInfo" class="mono dim tiny"></span></div>
         <button class="opt" data-mode="keep"><b>Keep the feel</b><br><span>Leave the original timing.</span></button>
         <div class="wstyle" id="gStems" title="How to split the song into stems">
           <span class="lbl">STEMS</span>

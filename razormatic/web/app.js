@@ -309,9 +309,50 @@ function renderMode() {
   $$("#gWarp button").forEach((b) => b.classList.toggle("on", b.dataset.warp === (S.project.grid.warp || "auto")));
   $("#gWarp").classList.toggle("off", S.project.grid.mode !== "fixed");
   $$("#gStems button").forEach((b) => b.classList.toggle("on", b.dataset.stems === (S.project.grid.stems || "fast")));
+  $("#gWarpPrevRow").classList.toggle("off", S.project.grid.mode !== "fixed");
+  fetchWarpPlan();
   $("#gGo").textContent = `${S.project.grid.mode === "fixed" ? "WARP" : "SET UP"}${(S.project.grid.stems || "fast") === "none" ? "" : " & SPLIT STEMS"} →`;
 }
 $$("#gStems button").forEach((b) => (b.onclick = () => setGrid({ stems: b.dataset.stems })));
+
+// ---- warp preview: the speed line on the drift chart, and 8 warped bars to listen to
+let planT = null, planKey = "";
+function fetchWarpPlan() {
+  const g = S.project.grid, key = `${g.warp || "auto"}|${g.bpm}|${g.bar1}`;
+  if (key === planKey) return;
+  clearTimeout(planT);
+  planT = setTimeout(async () => {
+    try {
+      const p = await api("GET", `/api/projects/${S.project.id}/warp-plan?style=${g.warp || "auto"}&bpm=${g.bpm}&bar1=${g.bar1}`);
+      planKey = key; S.warpPlan = p;
+      const chosen = g.warp || "auto";
+      $("#gWarpInfo").textContent = `${chosen === "auto" ? `auto → ${p.style}` : p.style} · ${p.markers} marker${p.markers === 1 ? "" : "s"} · biggest speed change ${p.wobble.toFixed(2)}%`;
+      drawDrift();
+      if (WP.playing) startWarpPreview();          // switching style while it plays: hear the new one
+    } catch (e) { console.warn(e); }
+  }, 200);
+}
+const WP = { playing: false, audio: null, at: 0 };
+async function startWarpPreview() {
+  const g = S.project.grid;
+  if (!WP.playing) { WP.at = P.now(); P.stop(true); updatePlayButtons(); }
+  const body = { style: g.warp || "auto", bpm: g.bpm, bar1: g.bar1, at: WP.at, bars: 8 };
+  WP.playing = true; $("#gWarpPrev").textContent = "■ Stop preview";
+  try {
+    if (P.fallback) {                              // no audio device: play it in the browser
+      const r = await fetch(`/api/projects/${S.project.id}/warp-preview`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, wav: true }) });
+      if (!r.ok) throw new Error((await r.json()).detail || "Preview failed");
+      if (WP.audio) WP.audio.pause();
+      WP.audio = new Audio(URL.createObjectURL(await r.blob())); WP.audio.loop = true; WP.audio.play();
+    } else await api("POST", `/api/projects/${S.project.id}/warp-preview`, body);
+  } catch (e) { stopWarpPreview(); alertErr(e); }
+}
+function stopWarpPreview() {
+  if (WP.playing && !P.fallback) api("POST", `/api/projects/${S.project.id}/warp-preview`, { stop: true }).catch(() => {});
+  if (WP.audio) { WP.audio.pause(); WP.audio = null; }
+  WP.playing = false; $("#gWarpPrev").textContent = "▶ Preview 8 bars";
+}
+$("#gWarpPrev").onclick = () => (WP.playing ? stopWarpPreview() : startWarpPreview());
 $$("#gWarp button").forEach((b) => (b.onclick = () => { setGrid({ warp: b.dataset.warp }); renderMode(); }));
 $$(".opt").forEach((b) => (b.onclick = () => setGrid({ mode: b.dataset.mode })));
 
@@ -343,6 +384,18 @@ function drawDrift() {
     ctx.fillRect(i * bw + 1, v >= 0 ? h / 2 - hh : h / 2, Math.max(1, bw - 2), hh);
   });
   ctx.fillStyle = "#5fd38a"; ctx.fillRect(0, h / 2 - 1, w, 2);
+  // what the chosen warp style follows: the original tempo between its markers
+  const plan = S.warpPlan;
+  if (plan && plan.tempo.length) {
+    const y = (v) => Math.max(2, Math.min(h - 2, h / 2 - ((v - plan.bpm_detected) / m) * (h / 2 - 8)));
+    ctx.strokeStyle = "#ff9a3c"; ctx.lineWidth = 2; ctx.beginPath();
+    plan.tempo.forEach(([s0, s1, v], i) => {
+      const x0 = (s0 / a.duration) * w, x1 = (s1 / a.duration) * w;
+      if (i === 0) ctx.moveTo(x0, y(v)); else ctx.lineTo(x0, y(v));
+      ctx.lineTo(x1, y(v));
+    });
+    ctx.stroke();
+  }
   ctx.fillStyle = "#9a9da4"; ctx.font = "10px JetBrains Mono, Menlo, monospace";
   ctx.fillText(`+${m.toFixed(1)} BPM`, w - 70, 12); ctx.fillText(`−${m.toFixed(1)}`, w - 40, h - 4);
   ctx.fillStyle = "#5fd38a"; ctx.fillText(`grid ${Number(S.project.grid.bpm).toFixed(2)}`, 6, h / 2 - 6);
@@ -455,11 +508,13 @@ $("#gTap").onclick = () => {
   $("#gTap").textContent = taps.length < 4 ? `Tap (${taps.length})` : "Tap tempo";
 };
 $("#gPlay").onclick = async () => {
+  if (WP.playing) stopWarpPreview();
   if (P.playing) { P.stop(); P.click(false); }
   else { P.click(true); await api("POST", "/api/player", { grid: [S.project.grid.bpm, S.project.grid.bar1] }).catch(() => {}); await P.play(); }
   updatePlayButtons();
 };
 $("#gGo").onclick = async () => {
+  stopWarpPreview();
   P.stop(true);
   clearTimeout(saveT);
   await api("PATCH", `/api/projects/${S.project.id}/grid`, S.project.grid);
@@ -581,10 +636,13 @@ function buildLanes(names) {
     const title = n === "mix" ? "Full track" : sl ? esc(sl.name) : cl ? `↳ ${esc(cl.name)}` : part ? part[1][0].toUpperCase() + part[1].slice(1) : n[0].toUpperCase() + n.slice(1);
     el.innerHTML = `<div class="head"><div class="nm"><span class="sw" style="background:${laneColor(n)}"></span><span class="lt">${title}</span><span class="dim" style="font-weight:400;font-size:10px">${n === "mix" ? "" : n === "samples" ? "SAMPLER" : sl ? "STEPS" : cl ? "COPY" : part ? part[0].toUpperCase() : "STEM"}</span></div>
       <button class="fold" title="Minimize / expand this lane (click LANES to do all)">▾</button>
+      ${DEEPER[n] ? `<button class="deep" data-deep="${n}" title="Split deeper: ${DEEPER[n]}">⇣ split</button>` : part && DEEPER[part[0]] ? `<button class="deep" data-join="${part[0]}" title="Join the ${part[0]} parts back into one lane">⇡ join</button>` : ""}
       <div class="ctl"><button class="ms mute">M</button><button class="ms solo">S</button><input class="vol" type="range" min="-24" max="6" step="0.5" value="${st.gain_db}" title="gain dB · double-click resets"><span class="mono dim gv">0 dB</span></div>
       <div class="eq">${["low", "mid", "high"].map((b) => `<label title="${b} · double-click resets · all the way down kills it"><span>${b === "low" ? "LO" : b === "mid" ? "MID" : "HI"}</span><input type="range" min="-24" max="6" step="0.5" value="${st[`eq_${b}`] || 0}" data-eq="eq_${b}"><em class="mono">0</em></label>`).join("")}</div></div>
       <div class="canvaswrap"></div>`;
     box.appendChild(el);
+    const dp = el.querySelector(".deep");
+    if (dp) dp.onclick = (e) => { e.stopPropagation(); (dp.dataset.deep ? splitDeeper(dp.dataset.deep) : joinDeeper(dp.dataset.join)).catch(alertErr); };
     if (S.folded && S.folded[n]) el.classList.add("folded");
     el.querySelector(".fold").onclick = (e) => { e.stopPropagation(); foldLane(n, !el.classList.contains("folded")); };
     el.querySelector(".head").onclick = (e) => { if (e.target.closest("button,input")) return; selectLane(n); };

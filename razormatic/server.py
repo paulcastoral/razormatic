@@ -244,6 +244,9 @@ def kit(pid: str, body: dict | None = None):
         raise HTTPException(400, str(e))
 
 
+_edit_lock = threading.Lock()
+
+
 def _sync_samples_lane(p: Project) -> None:
     if _player is not None and _player.loaded == f"{p.id}:mix":
         _player.set_lane_audio("samples", p.sample_lane_audio())
@@ -307,6 +310,23 @@ def delete_step_lane(pid: str, lid: str):
     return p.step_lanes()
 
 
+# ------------------------------------------------------------------ edit mode
+@app.post("/api/projects/{pid}/edit")
+def edit(pid: str, body: dict):
+    p = get(pid)
+    try:
+        with _edit_lock:
+            state = p.edit(body["op"], body.get("a"), body.get("b"), body.get("at"), body.get("times", 1))
+    except (KeyError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    if body["op"] != "copy" and _player is not None and _player.loaded == f"{p.id}:mix":
+        files = p.lane_arrays()
+        files.update(p.extra_lanes())
+        o = p.meta["out"]
+        _player.load(f"{p.id}:mix", files, (o["bpm"], o["bar1"]))   # same song: keeps playing
+    return state
+
+
 @app.get("/api/projects/{pid}/clips")
 def clips(pid: str):
     return get(pid).clips()
@@ -352,11 +372,25 @@ def player_load(body: dict):
         g = p.meta["grid"]
         grid = (g["bpm"], g["bar1"])
     else:
-        files = dict(p.lane_files())
+        files = p.lane_arrays()
         files.update(p.extra_lanes())
         o = p.meta["out"]
         grid = (o["bpm"], o["bar1"])
     player().load(f"{p.id}:{which}", files, grid)
+    return player().status()
+
+
+@app.post("/api/player/preview")
+def player_preview(body: dict):
+    """The sampler's preview, through the same output as the lanes."""
+    if body.get("stop"):
+        player().preview_stop()
+    elif body.get("sid"):
+        p = get(body["project"])
+        _sample_or_404(p, body["sid"])
+        player().preview(p.rendered_sample(body["sid"]), body.get("loop"))
+    else:
+        player().preview(loop=body.get("loop"))
     return player().status()
 
 

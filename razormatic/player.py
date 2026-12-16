@@ -22,6 +22,10 @@ def _click(sr: int, freq: float, ms: float = 25) -> np.ndarray:
 
 
 class Player:
+    pv = None          # sampler preview (class defaults so a bare Player still works)
+    pv_pos = 0
+    pv_loop = False
+
     def __init__(self):
         self.lock = threading.Lock()
         self.lanes: dict[str, np.ndarray] = {}
@@ -35,6 +39,9 @@ class Player:
         self.eqz: dict[str, tuple] = {}   # EQ filter state per lane
         self.loop: tuple[int, int] | None = None   # loop region in samples
         self.audition: str | None = None             # play only this lane (looping a selection)
+        self.pv: np.ndarray | None = None            # sampler preview, played over the top
+        self.pv_pos = 0
+        self.pv_loop = False
         self.stream = None
         self.error = None
         self.sr = audio.SR
@@ -52,8 +59,10 @@ class Player:
         return self.stream is not None
 
     def load(self, key: str, files: dict, grid: tuple[float, float]):
+        """Load a song's lanes. Reloading the same song (after an edit) keeps it playing."""
         with self.lock:
-            self.playing = False
+            if self.loaded != key:
+                self.playing = False
         lanes = {name: (f if isinstance(f, np.ndarray) else audio.load(f)) for name, f in files.items()}
         with self.lock:
             self.lanes = lanes
@@ -109,11 +118,39 @@ class Player:
             if "grid" in kw:
                 self.grid = tuple(kw["grid"])
 
+    def preview(self, data: np.ndarray | None = None, loop: bool | None = None):
+        """Play a sample (the sampler's preview) through the same output, from the top."""
+        with self.lock:
+            if loop is not None:
+                self.pv_loop = bool(loop)
+            if data is not None:
+                self.pv, self.pv_pos = data, 0
+
+    def preview_stop(self):
+        with self.lock:
+            self.pv = None
+
+    def _mix_preview(self, out: np.ndarray, frames: int) -> None:
+        d, done = self.pv, 0
+        while done < frames and d is not None:
+            m = min(frames - done, len(d) - self.pv_pos)
+            if m > 0:
+                out[done:done + m] += d[self.pv_pos:self.pv_pos + m]
+                done += m
+                self.pv_pos += m
+            if self.pv_pos >= len(d):
+                if self.pv_loop and len(d):
+                    self.pv_pos = 0          # gapless: straight back to the start
+                else:
+                    self.pv = d = None
+
     def status(self) -> dict:
         with self.lock:
             return {"available": self.available, "playing": self.playing, "pos": self.pos / self.sr,
                 "loop": [self.loop[0] / self.sr, self.loop[1] / self.sr] if self.loop else None,
-                    "duration": self.length / self.sr, "loaded": self.loaded, "click": self.click, "error": self.error}
+                    "duration": self.length / self.sr, "loaded": self.loaded, "click": self.click, "error": self.error,
+                    "preview": {"pos": self.pv_pos / self.sr, "len": len(self.pv) / self.sr, "loop": self.pv_loop}
+                    if self.pv is not None else None}
 
     def _mix(self, out: np.ndarray, a: int, b: int) -> None:
         """Mix source samples [a, b) into `out` (len b - a)."""
@@ -153,23 +190,28 @@ class Player:
     def _cb(self, out, frames, time_info, status):
         out.fill(0)
         with self.lock:
-            if not self.playing:
-                return
-            done = 0
-            while done < frames:
-                loop = self.loop
-                # inside or before the loop: play up to its end, then jump back to its start
-                end = loop[1] if loop and self.pos < loop[1] else self.length
-                take = min(frames - done, end - self.pos)
-                if take > 0:
-                    self._mix(out[done:done + take], self.pos, self.pos + take)
-                    done += take
-                    self.pos += take
-                if loop and self.pos >= loop[1] and end == loop[1]:
-                    self.pos = loop[0]
-                elif take <= 0:
-                    self.playing = False
-                    break
+            if self.playing:
+                self._play_song(out, frames)
+            if self.pv is not None:
+                self._mix_preview(out, frames)
             np.clip(out, -1, 1, out=out)
-            if self.pos >= self.length:
+
+    def _play_song(self, out, frames):
+        """Play the song lanes into out (lock held)."""
+        done = 0
+        while done < frames:
+            loop = self.loop
+            # inside or before the loop: play up to its end, then jump back to its start
+            end = loop[1] if loop and self.pos < loop[1] else self.length
+            take = min(frames - done, end - self.pos)
+            if take > 0:
+                self._mix(out[done:done + take], self.pos, self.pos + take)
+                done += take
+                self.pos += take
+            if loop and self.pos >= loop[1] and end == loop[1]:
+                self.pos = loop[0]
+            elif take <= 0:
                 self.playing = False
+                break
+        if self.pos >= self.length:
+            self.playing = False

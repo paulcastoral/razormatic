@@ -190,3 +190,76 @@ def test_step_lane_timing_swing_choke_and_edits():
     # no choke: the hits overlap and add up
     l3 = steps.clean_lane(lane, {"rows": [dict(lane["rows"][0], choke=False)]}, 8)
     assert abs(steps.render_lane(l3, {"k": hit}, bpm, bar1, 10.0, sr)[b + 10, 0] - 1.5) < 1e-6
+
+
+def test_arrange_delete_paste_repeat_and_render():
+    from razormatic import arrange
+    sr = 1000
+    src = np.arange(10 * sr, dtype=np.float32)[:, None].repeat(2, 1)   # sample value = its own index
+    segs = [[0.0, 10.0]]
+    segs = arrange.delete(segs, 2, 4)                  # cut out 2..4 s
+    assert segs == [[0.0, 2.0], [4.0, 6.0]] and arrange.total(segs) == 8
+    segs = arrange.insert(segs, 8, arrange.cut(segs, 0, 1))   # paste the first second at the end
+    assert segs == [[0.0, 2.0], [4.0, 6.0], [0.0, 1.0]]
+    out = arrange.render(src, segs, sr)
+    assert len(out) == 9 * sr
+    assert out[2 * sr + 10, 0] == 4 * sr + 10          # after the cut it carries on from 4 s
+    assert out[8 * sr + 10, 0] == 10                    # the pasted second
+    assert out[2 * sr, 0] < 4 * sr                      # the join is faded, not a hard click
+    assert arrange.render(src, [[0.0, 10.0]], sr) is src   # untouched song: no copy
+    # clips and step lanes follow the edits
+    clips = [{"id": "a", "at": 1.0}, {"id": "b", "at": 3.0}, {"id": "c", "at": 6.0}]
+    assert [c["at"] for c in arrange.clips_delete(clips, 2, 4)] == [1.0, 4.0]
+    ins = arrange.clips_insert(clips, 2, 2, [{"id": "a", "at": 0.5}], lambda: "new")
+    assert sorted(c["at"] for c in ins) == [1.0, 2.5, 5.0, 8.0]
+    lanes = [{"start": 0, "end": 8}, {"start": 4, "end": 6}, {"start": 9, "end": 10}]
+    assert [(l["start"], l["end"]) for l in arrange.steps_delete(lanes, 4, 6)] == [(0, 6), (7, 8)]
+    assert [(l["start"], l["end"]) for l in arrange.steps_insert(lanes, 4, 2)] == [(0, 10), (6, 8), (11, 12)]
+
+
+def test_project_edit_ops_and_undo(tmp_path):
+    from razormatic.project import EditMixin
+    from razormatic import audio as A
+
+    class Fake(EditMixin):
+        def __init__(self):
+            self.meta = {"out": {"bpm": 120.0, "bar1": 0.0, "duration": 16.0}, "clips": [{"id": "x", "at": 9.0, "sid": "s"}],
+                         "steps": [{"id": "l", "start": 0, "end": 8, "bars": 1, "rows": []}]}
+        def clips(self): return self.meta.setdefault("clips", [])
+        def step_lanes(self): return self.meta.setdefault("steps", [])
+        def save(self): pass
+    p = Fake()
+    st = p.edit("repeat", 0.02, 1.98, times=2)          # bar 1 (snapped to beats) twice more
+    assert st["out"]["duration"] == 20.0 and p.segs() == [[0.0, 2.0], [0.0, 2.0], [0.0, 16.0]]
+    assert p.clips()[0]["at"] == 13.0 and (p.step_lanes()[0]["start"], p.step_lanes()[0]["end"]) == (0, 10)
+    p.edit("cut", 4.0, 6.0)                              # cut bar 3
+    assert p.meta["out"]["duration"] == 18.0 and p.clips()[0]["at"] == 11.0
+    p.edit("paste", at=0.01)                             # paste it at the very start
+    assert p.segs()[0] == [0.0, 2.0] and p.meta["out"]["duration"] == 20.0
+    for _ in range(3):
+        p.edit("undo")
+    assert p.meta["out"]["duration"] == 16.0 and p.clips()[0]["at"] == 9.0 and p.step_lanes()[0]["end"] == 8
+    p.edit("redo")
+    assert p.meta["out"]["duration"] == 20.0
+    import pytest
+    with pytest.raises(ValueError):
+        p.edit("delete", 1.0, 1.1)                       # less than a beat
+
+
+def test_sampler_preview_plays_through_the_engine():
+    pl = Player.__new__(Player)
+    pl.__init__()                                    # no audio device here: callback is still testable
+    smp_ = np.full((1500, 2), 0.25, dtype=np.float32)
+    out = np.zeros((1024, 2), dtype=np.float32)
+    pl.preview(smp_, loop=False)
+    pl._cb(out, 1024, None, None)                    # song isn't playing, preview still sounds
+    assert abs(out[0, 0] - 0.25) < 1e-6 and pl.status()["preview"]["len"] > 0
+    pl._cb(out, 1024, None, None)
+    assert abs(out[475, 0] - 0.25) < 1e-6 and out[476, 0] == 0 and pl.status()["preview"] is None
+    pl.preview(smp_, loop=True)
+    for _ in range(5):
+        pl._cb(out, 1024, None, None)
+    assert np.all(out[:, 0] == 0.25)                 # looping: no gap at the wrap
+    pl.preview_stop()
+    pl._cb(out, 1024, None, None)
+    assert np.all(out == 0)

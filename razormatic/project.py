@@ -1,6 +1,7 @@
 """A rework project: a folder holding the source, analysis, warped audio and stems."""
 from __future__ import annotations
 
+import copy
 import json
 import re
 import shutil
@@ -10,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import audio, stems as stems_mod
+from . import arrange, audio, stems as stems_mod
 from .analyze import analyze
 from . import sampler as smp
 from . import steps as steps_mod
@@ -21,6 +22,16 @@ PROJECTS = HOME / "projects"
 
 
 _RENDER_CACHE: dict = {}
+_SRC_CACHE: dict = {}   # lane audio from disk, kept in memory so edits are quick
+
+
+def _load_cached(path: Path) -> np.ndarray:
+    key = (str(path), path.stat().st_mtime)
+    if key not in _SRC_CACHE:
+        if len(_SRC_CACHE) > 12:
+            _SRC_CACHE.clear()
+        _SRC_CACHE[key] = audio.load(path)
+    return _SRC_CACHE[key]
 
 
 def slug(name: str) -> str:
@@ -41,19 +52,15 @@ class SamplerMixin:
         return p
 
     def grab(self, lane: str, t0: float, t1: float, name: str | None = None) -> dict:
-        files = self.lane_files()
-        if lane not in files:
+        if lane not in self.lane_files():
             raise KeyError(f"no lane {lane}")
         t0, t1 = sorted((max(0.0, float(t0)), float(t1)))
         if t1 - t0 < 0.01:
             raise ValueError("Selection is too short")
-        import soundfile as sf
-
-        info = sf.info(str(files[lane]))
-        a, b = int(t0 * info.samplerate), int(min(t1, info.duration) * info.samplerate)
-        raw, _ = sf.read(str(files[lane]), start=a, stop=b, dtype="float32", always_2d=True)
-        if raw.shape[1] == 1:
-            raw = np.repeat(raw, 2, axis=1)
+        src = self.lane_array(lane)          # as arranged in edit mode
+        raw = src[int(t0 * audio.SR): int(t1 * audio.SR)].copy()
+        if not len(raw):
+            raise ValueError("Selection is past the end of the song")
         sid = uuid.uuid4().hex[:8]
         o = self.meta["out"]
         per = 60 / o["bpm"]
@@ -287,7 +294,97 @@ class StepsMixin:
         return out
 
 
-class Project(SamplerMixin, StepsMixin):
+class EditMixin:
+    """Edit mode: delete / cut / copy / paste / repeat whole beats across every lane, with undo."""
+    HISTORY = 40
+
+    def segs(self) -> list:
+        o = self.meta["out"]
+        o.setdefault("src_duration", o["duration"])
+        return o.get("arrangement") or [[0.0, o["src_duration"]]]
+
+    def lane_array(self, name: str) -> np.ndarray:
+        return arrange.render(_load_cached(self.lane_files()[name]), self.segs(), audio.SR)
+
+    def lane_arrays(self) -> dict:
+        return {n: self.lane_array(n) for n in self.lane_files()}
+
+    def _snapshot(self) -> dict:
+        o = self.meta["out"]
+        return copy.deepcopy({"arrangement": self.segs(), "clips": self.clips(), "steps": self.step_lanes(),
+                              "duration": o["duration"]})
+
+    def _restore(self, snap: dict) -> None:
+        o = self.meta["out"]
+        o["arrangement"], o["duration"] = snap["arrangement"], snap["duration"]
+        self.meta["clips"], self.meta["steps"] = snap["clips"], snap["steps"]
+
+    def edit_state(self) -> dict:
+        cb = self.meta.get("clipboard")
+        return {"out": self.meta["out"], "clips": self.clips(), "steps": self.step_lanes(),
+                "undo": len(self.meta.get("history", [])), "redo": len(self.meta.get("redo", [])),
+                "clipboard": round(cb["len"], 6) if cb else None}
+
+    def edit(self, op: str, a: float | None = None, b: float | None = None, at: float | None = None, times: int = 1) -> dict:
+        o = self.meta["out"]
+        beat = 60.0 / o["bpm"]
+        bar = 4 * beat
+        dur = o["duration"]
+        q = lambda t: min(dur, max(0.0, o["bar1"] + round((float(t) - o["bar1"]) / beat) * beat))   # onto the beat grid
+        tb = lambda t: (t - o["bar1"]) / bar
+        hist, redo = self.meta.setdefault("history", []), self.meta.setdefault("redo", [])
+        if op in ("undo", "redo"):
+            src, dst = (hist, redo) if op == "undo" else (redo, hist)
+            if not src:
+                raise ValueError(f"Nothing to {op}")
+            dst.append(self._snapshot())
+            self._restore(src.pop())
+            self.save()
+            return self.edit_state()
+        if op in ("delete", "cut", "copy", "repeat"):
+            if a is None or b is None:
+                raise ValueError("Select a section first")
+            a, b = sorted((q(a), q(b)))
+            if b - a < beat * 0.5:
+                raise ValueError("Select at least one beat")
+        segs = self.segs()
+        if op in ("copy", "cut"):
+            self.meta["clipboard"] = {"segs": arrange.cut(segs, a, b), "clips": arrange.clips_in(self.clips(), a, b),
+                                      "len": b - a}
+            if op == "copy":
+                self.save()
+                return self.edit_state()
+        if op == "paste" and not self.meta.get("clipboard"):
+            raise ValueError("Copy a section first")
+        if op not in ("delete", "cut", "paste", "repeat"):
+            raise ValueError(f"Unknown edit {op}")
+        hist.append(self._snapshot())
+        del hist[:-self.HISTORY]
+        redo.clear()
+        new_id = lambda: uuid.uuid4().hex[:8]
+        clips, lanes = self.clips(), self.step_lanes()
+        if op in ("delete", "cut"):
+            segs = arrange.delete(segs, a, b)
+            clips = arrange.clips_delete(clips, a, b)
+            lanes = arrange.steps_delete(lanes, tb(a), tb(b))
+        else:
+            if op == "paste":
+                cb = self.meta["clipboard"]
+                at, piece, pclips, n = q(at if at is not None else 0), cb["segs"], cb["clips"], 1
+            else:
+                at, piece, pclips, n = b, arrange.cut(segs, a, b), arrange.clips_in(clips, a, b), max(1, min(64, int(times)))
+            length = arrange.total(piece)
+            for i in range(n):
+                segs = arrange.insert(segs, at + i * length, piece)
+                clips = arrange.clips_insert(clips, at + i * length, length, pclips, new_id)
+                lanes = arrange.steps_insert(lanes, tb(at + i * length), length / bar)
+        o["arrangement"], o["duration"] = segs, round(arrange.total(segs), 6)
+        self.meta["clips"], self.meta["steps"] = clips, lanes
+        self.save()
+        return self.edit_state()
+
+
+class Project(SamplerMixin, StepsMixin, EditMixin):
     def __init__(self, folder: Path):
         self.dir = Path(folder)
         self.meta_path = self.dir / "project.json"
@@ -336,7 +433,8 @@ class Project(SamplerMixin, StepsMixin):
         return sorted(out, key=lambda m: m.get("updated") or 0, reverse=True)
 
     def summary(self) -> dict:
-        m = dict(self.meta)
+        m = {k: v for k, v in self.meta.items() if k not in ("history", "redo", "clipboard")}
+        m["undo"], m["redo"] = len(self.meta.get("history", [])), len(self.meta.get("redo", []))
         m["files"] = sorted(f.name for f in self.dir.glob("*.wav")) + sorted("stems/" + f.name for f in self.path("stems").glob("*.wav"))
         return m
 
@@ -375,7 +473,10 @@ class Project(SamplerMixin, StepsMixin):
             warped, bar1, engine = data, g["bar1"], "none (keep the feel)"
         audio.save(self.path("warped.wav"), warped)
         self.meta["out"] = {"bpm": g["bpm"], "bar1": round(bar1, 4), "key": g.get("key"), "warp_engine": engine,
-                            "duration": len(warped) / audio.SR, "mode": g.get("mode", "fixed"), "stems": []}
+                            "duration": len(warped) / audio.SR, "src_duration": len(warped) / audio.SR,
+                            "mode": g.get("mode", "fixed"), "stems": []}
+        for k in ("history", "redo", "clipboard"):   # a new warp starts a fresh arrangement
+            self.meta.pop(k, None)
         (self.path("wave_mix.json")).write_text(json.dumps(audio.rgb_waveform(warped)))
         self.save()
         progress(0.2, "Warped")
@@ -409,7 +510,7 @@ class Project(SamplerMixin, StepsMixin):
             progress(0.1 + 0.8 * i / len(files), f"Mixing {name}")
             if not on:
                 continue
-            d = audio.load(f)
+            d = self.lane_array(name)
             if audio.eq_active(st):
                 d, _ = audio.eq3(d, st)
             d = d * float(10 ** (st.get("gain_db", 0) / 20))

@@ -667,7 +667,11 @@ $("#lanes").addEventListener("wheel", (e) => {
 $("#mZoom").onchange = (e) => { S.main.zoomBars = +e.target.value; drawMain(); };
 $("#mClick").onchange = (e) => P.click(e.target.checked);
 $("#mQuant").onchange = (e) => (S.quant = +e.target.value);
-$("#mPlay").onclick = async () => { P.playing ? P.stop() : await P.play(); updatePlayButtons(); };
+$("#mPlay").onclick = async () => {
+  if (P.playing) P.stop();
+  else { if (SPlay.playing) SPlay.stop(); await P.play(); }
+  updatePlayButtons();
+};
 
 // ---- loop all lanes (top bar). The lane panel's "Loop selection" solos one lane instead.
 async function setLoopAll(r, start) {
@@ -1396,15 +1400,30 @@ $("#mSteps").onclick = () => newStepLane().catch(alertErr);
 // ------------------------------------------------------------ sampler
 const SDEF = { start: 0, end: null, fade_in: 0.002, fade_out: 0.005, pitch: 0, mode: "repitch", reverse: false,
   gain_db: 0, normalize: false, hp: 0, lp: 0, attack: 0, decay: 0, sustain: 1, release: 0 };
+// Sampler preview. With an audio device it plays through the same engine as the lanes;
+// without one (browser playback) it falls back to Web Audio.
 const SPlay = {
-  ctx: null, buf: null, src: null, t0: 0, loop: false, playing: false,
+  ctx: null, buf: null, src: null, t0: 0, loop: false, playing: false, dur: 0,
+  engine() { return !P.fallback; },
+  stopSong() { if (P.playing) { P.stop(); updatePlayButtons(); } },
   async load(url) {
+    if (this.engine()) { if (this.playing) this.play(); return; }   // the engine renders it itself
     this.ctx = this.ctx || new (window.AudioContext || window.webkitAudioContext)();
     const ab = await (await fetch(url, { cache: "no-store" })).arrayBuffer();
     this.buf = await this.ctx.decodeAudioData(ab);
     if (this.playing) this.play();
   },
   play() {
+    if (!SM.sid) return;
+    this.stopSong();
+    if (this.engine()) {
+      this.playing = true; this.t0 = performance.now() / 1000;
+      $("#sPlay").textContent = "■ Stop";
+      api("POST", "/api/player/preview", { project: S.project.id, sid: SM.sid, loop: this.loop })
+        .then((st) => { if (st.preview) { this.dur = st.preview.len; this.t0 = performance.now() / 1000; } })
+        .catch((e) => { this.stop(); alertErr(e); });
+      return;
+    }
     if (!this.buf) return;
     this.stop(true);
     this.ctx.resume();
@@ -1415,13 +1434,25 @@ const SPlay = {
     $("#sPlay").textContent = "■ Stop";
   },
   stop(quiet) {
-    if (this.src) { const s = this.src; this.src = null; try { s.stop(); } catch (e) {} }
+    if (this.engine()) { if (this.playing) api("POST", "/api/player/preview", { stop: true }).catch(() => {}); }
+    else if (this.src) { const s = this.src; this.src = null; try { s.stop(); } catch (e) {} }
     this.playing = false;
     if (!quiet) $("#sPlay").textContent = "▶ Preview";
   },
-  setLoop(on) { this.loop = on; if (this.src) this.src.loop = on; },
+  setLoop(on) {
+    this.loop = on;
+    if (this.engine()) { if (this.playing) api("POST", "/api/player/preview", { loop: on }).catch(() => {}); }
+    else if (this.src) this.src.loop = on;
+  },
   frac() {
-    if (!this.playing || !this.buf) return null;
+    if (!this.playing) return null;
+    if (this.engine()) {
+      if (!this.dur) return 0;
+      const t = performance.now() / 1000 - this.t0;
+      if (!this.loop && t >= this.dur) { this.playing = false; $("#sPlay").textContent = "▶ Preview"; return null; }
+      return this.loop ? (t % this.dur) / this.dur : t / this.dur;
+    }
+    if (!this.buf) return null;
     const t = this.ctx.currentTime - this.t0, d = this.buf.duration;
     return this.loop ? (t % d) / d : Math.min(1, t / d);
   },
@@ -1450,6 +1481,7 @@ function closeSampler() {
   requestAnimationFrame(drawMain);
 }
 async function grabToSampler(r) {
+  SPlay.stopSong();            // the song stops when a sample comes into the sampler
   const res = await api("POST", `/api/projects/${S.project.id}/samples`, { lane: r.lane, t0: r.t0, t1: r.t1 });
   SM.sid = res.sample.id;
   await openSampler(res.sample.id);

@@ -369,7 +369,49 @@ $("#gGo").onclick = async () => {
 };
 
 // ------------------------------------------------------------ main screen
-const LANE_COLORS = { drums: "#e8893a", bass: "#4f8ff0", vocals: "#e86aa6", other: "#3fbfa8", mix: "#c3c6cc" };
+const LANE_COLORS = { drums: "#ffb35c", bass: "#6fe0ff", vocals: "#ff8fc8", other: "#7cf0b0", mix: "#c9ccd2" };
+
+// Ableton-style clip: lane colour body, name strip, dark mono waveform, quiet bar lines
+function drawClipLane(canvas, wave, t0, t1, o, color, name, off) {
+  const { ctx, w, h } = fit(canvas);
+  const strip = 16;
+  ctx.fillStyle = "#26282d"; ctx.fillRect(0, 0, w, h);               // empty arrangement
+  const px = (t) => ((t - t0) / (t1 - t0)) * w;
+  const x0 = Math.max(0, px(0)), x1 = Math.min(w, px(o.duration));
+  if (x1 <= x0) return;
+  const body = off ? "#5b5e64" : color;
+  ctx.fillStyle = body; ctx.fillRect(x0, 0, x1 - x0, h);
+  ctx.fillStyle = "rgba(0,0,0,.16)"; ctx.fillRect(x0, 0, x1 - x0, strip);  // name strip
+  ctx.fillStyle = "rgba(0,0,0,.35)"; ctx.fillRect(x0, strip, x1 - x0, 1);
+  // bar / beat lines, faint, inside the clip only
+  const per = 60 / o.bpm, barLen = 4 * per, bars = (t1 - t0) / barLen;
+  const k0 = Math.floor((t0 - o.bar1) / per), k1 = Math.ceil((t1 - o.bar1) / per);
+  for (let k = k0; k <= k1; k++) {
+    const isBar = ((k % 4) + 4) % 4 === 0;
+    if (!isBar && bars > 12) continue;
+    const barNo = Math.floor(k / 4);
+    if (isBar && bars > 48 && barNo % 4) continue;
+    if (isBar && bars > 120 && barNo % 16) continue;
+    const x = Math.round(px(o.bar1 + k * per));
+    if (x < x0 || x > x1) continue;
+    ctx.fillStyle = isBar ? "rgba(0,0,0,.22)" : "rgba(0,0,0,.08)";
+    ctx.fillRect(x, strip + 1, 1, h - strip - 1);
+  }
+  // waveform
+  if (wave) {
+    const ps = wave.per_second, n = wave.peak.length, top = strip + 3, mid = top + (h - top) / 2, half = (h - top) / 2 - 3;
+    ctx.fillStyle = off ? "rgba(20,20,22,.55)" : "rgba(17,18,20,.88)";
+    for (let x = Math.floor(x0); x < x1; x++) {
+      const a = Math.floor((t0 + (x / w) * (t1 - t0)) * ps), b = Math.max(a + 1, Math.floor((t0 + ((x + 1) / w) * (t1 - t0)) * ps));
+      let pk = 0;
+      for (let i = Math.max(0, a); i < Math.min(n, b); i++) pk = Math.max(pk, wave.peak[i]);
+      const amp = (pk / 255) * half;
+      if (amp > 0.3) ctx.fillRect(x, mid - amp, 1, amp * 2);
+    }
+  }
+  ctx.fillStyle = "rgba(17,18,20,.9)"; ctx.font = "600 11px Inter, -apple-system, sans-serif";
+  ctx.fillText(name, Math.max(x0, 0) + 6, 12);
+}
 
 async function showMain() {
   setScreen("main"); steps(4);
@@ -424,6 +466,7 @@ function laneChanged(n) {
     el.classList.toggle("off", solo ? !v.solo : v.mute);
   }
   if (S.sel === n) selectLane(n);
+  drawMain();
 }
 
 function mainSpan() {
@@ -451,10 +494,19 @@ function drawMain() {
     const x = ((o.bar1 + b * barLen - t0) / span) * w;
     ctx.fillRect(Math.round(x), 8, 1, h - 8); ctx.fillText(String(b + 1), x + 3, 12);
   }
+  const solo = Object.values(S.lanes).some((v) => v.solo);
   for (const n of Object.keys(S.lanes)) {
-    const wrap = $(`.lane[data-lane="${n}"] .canvaswrap`);
-    drawWave(layer(wrap, "w"), S.waves[n] || S.waves.mix, t0, t1);
-    drawGridLines(layer(wrap, "g"), t0, t1, o.bpm, o.bar1);
+    const wrap = $(`.lane[data-lane="${n}"] .canvaswrap`), st = S.lanes[n];
+    const off = solo ? !st.solo : st.mute;
+    const label = n === "mix" ? `${S.project.name} (warped)` : `${S.project.name} · ${n}`;
+    drawClipLane(layer(wrap, "w"), S.waves[n] || S.waves.mix, t0, t1, o, LANE_COLORS[n] || "#c9ccd2", label, off);
+  }
+  // overview: rekordbox style plus a red phrase grid (every 4 bars, brighter every 16)
+  const oc = layer(ov, "g"), og = fit(oc), barLen2 = 4 * (60 / o.bpm);
+  for (let b = 0; o.bar1 + b * barLen2 < o.duration; b += 4) {
+    const x = Math.round(((o.bar1 + b * barLen2) / o.duration) * og.w);
+    og.ctx.fillStyle = b % 16 === 0 ? "rgba(255,48,48,.9)" : "rgba(255,48,48,.35)";
+    og.ctx.fillRect(x, 0, b % 16 === 0 ? 2 : 1, og.h);
   }
 }
 
@@ -488,7 +540,6 @@ $("#lanes").addEventListener("wheel", (e) => {
 $("#mZoom").onchange = (e) => { S.main.zoomBars = +e.target.value; drawMain(); };
 $("#mClick").onchange = (e) => P.click(e.target.checked);
 $("#mPlay").onclick = async () => { P.playing ? P.stop() : await P.play(); updatePlayButtons(); };
-$("#mStop").onclick = async () => { P.stop(); await P.seek(0); S.main.view0 = 0; drawMain(); updatePlayButtons(); };
 $("#mRegrid").onclick = () => { P.stop(true); showGrid(); };
 $("#mRender").onclick = async () => {
   const r = await api("POST", `/api/projects/${S.project.id}/render`, { lanes: S.lanes });
@@ -519,7 +570,7 @@ function selectLane(n) {
 // ------------------------------------------------------------ playhead + keys
 function updatePlayButtons() {
   $("#gPlay").textContent = P.playing ? "■ Stop" : "▶ Play with click";
-  $("#mPlay").textContent = P.playing ? "■" : "▶";
+  $("#mPlay").textContent = P.playing ? "❚❚" : "▶";
 }
 function tick() {
   const t = P.now();

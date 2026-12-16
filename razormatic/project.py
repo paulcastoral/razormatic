@@ -93,6 +93,51 @@ class SamplerMixin:
         self.save()
         return new
 
+    def import_sample(self, path: Path, name: str | None = None) -> dict:
+        """Bring in an audio file as a sample. Loops are fitted to the song tempo (pitch kept)."""
+        raw = audio.load(path)
+        if not len(raw):
+            raise ValueError(f"{Path(path).name} is empty")
+        if len(raw) > 5 * 60 * audio.SR:
+            raise ValueError(f"{Path(path).name} is longer than 5 minutes; import a shorter part")
+        name = name or Path(path).stem
+        sid = uuid.uuid4().hex[:8]
+        audio.save(self.path("samples", f"{sid}.wav"), raw)
+        dur = len(raw) / audio.SR
+        loop = smp.loop_info(raw, name)
+        o = self.meta.get("out", {})
+        params, key = {}, None
+        if loop:
+            params["loop"] = True
+            if o.get("bpm") and loop.get("beats"):
+                f = loop["bpm"] / o["bpm"]
+                if 0.5 <= f <= 2:
+                    params["stretch"] = round(f, 6)          # same beats, the song's tempo
+                    params["mode"] = "keep"
+            try:
+                from .analyze import detect_key
+                keys = detect_key(raw)
+                key = keys[0] if keys and keys[0]["confidence"] >= 0.5 else None
+            except Exception:
+                key = None
+        pitch = smp.detect_pitch(raw) if not loop else None
+        if key:                                               # a loop's root is its key's tonic
+            from .analyze import NOTES
+            tonic = key["name"].split()[0]
+            pitch = {"note": tonic, "pc": NOTES.index(tonic), "midi": None, "cents": 0, "confidence": "key"}
+        kind = "loop" if loop else "one-shot"
+        bits = [f"Imported {kind}"]
+        if loop:
+            bits.append(f"{loop['bpm']:g} BPM" + (f" · {loop['beats']} beats" if loop.get("beats") else ""))
+        if key:
+            bits.append(key["name"])
+        s = {"id": sid, "name": name[:60], "lane": "import", "source": Path(path).name, "t0": 0.0, "t1": round(dur, 6),
+             "label": " · ".join(bits), "duration": round(dur, 4), "pitch": pitch, "loop": loop, "key": key,
+             "params": params, "created": time.time()}
+        self.samples()[sid] = s
+        self.save()
+        return s
+
     def sample_raw(self, sid: str) -> np.ndarray:
         if sid not in self.samples():
             raise KeyError(sid)
@@ -125,10 +170,14 @@ class SamplerMixin:
         b = p["end"] or len(raw) / audio.SR
         seg = raw[int(a * audio.SR): int(b * audio.SR)]
         o = self.meta["out"]
-        # where the song grid falls inside this segment, so grid slices land on beats
-        seg_start = s["t0"] + a
-        offset = (o["bar1"] - seg_start)
-        pts = smp.slice_points(seg, mode, o["bpm"], int(division), grid_offset=offset)
+        if s.get("lane") == "import":           # an imported loop has its own grid, starting at 0
+            bpm = (s.get("loop") or {}).get("bpm") or o["bpm"]
+            pts = smp.slice_points(seg, mode, bpm, int(division), grid_offset=-a)
+        else:
+            # where the song grid falls inside this segment, so grid slices land on beats
+            seg_start = s["t0"] + a
+            offset = (o["bar1"] - seg_start)
+            pts = smp.slice_points(seg, mode, o["bpm"], int(division), grid_offset=offset)
         ends = pts[1:] + [b - a]
         pads = self.pads()
         for i in range(16):

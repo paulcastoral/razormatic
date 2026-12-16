@@ -243,6 +243,10 @@ const drop = $("#drop");
 ["dragenter", "dragover"].forEach((ev) => document.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
 ["dragleave", "drop"].forEach((ev) => document.addEventListener(ev, (e) => { e.preventDefault(); if (ev === "drop" || e.target === drop) drop.classList.remove("over"); }));
 document.addEventListener("drop", (e) => { const f = e.dataTransfer.files[0]; if (f && S.screen === "home") upload(f).catch(alertErr); });
+document.addEventListener("drop", (e) => {        // files dropped anywhere else on the main screen: into the sampler
+  if (S.screen !== "main" || !e.dataTransfer.files.length) return;
+  importFiles(e.dataTransfer.files).then((got) => got.length && openSampler(got[0].id)).catch(alertErr);
+});
 $("#homeLink").onclick = (e) => { e.preventDefault(); P.stop(true); showHome(); };
 const alertErr = (e) => alert(`Razormatic: ${e.message || e}`);
 
@@ -1057,6 +1061,7 @@ document.addEventListener("keydown", async (e) => {
   if (e.target.matches("input[type=number], input[type=text]")) return;
   if (e.code === "Escape" && SM.open && SM.sel) { SM.sel = null; drawSampleWave(); showSel(); return; }
   if (!$("#exportDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#exportDlg").classList.add("hidden"); return; }
+  if (!$("#bankDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#bankDlg").classList.add("hidden"); return; }
   if (e.code === "Escape" && S.screen === "main" && S.range) { setRange(null); return; }
   if (S.screen === "main" && !SM.open) {
     const mod = e.metaKey || e.ctrlKey;
@@ -1189,11 +1194,22 @@ function attachClipLane(wrap, lane = "samples") {
     drawMain();
   });
   // drop a sample from the Sampler's list
-  wrap.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("text/x-sid")) { e.preventDefault(); e.stopPropagation(); wrap.classList.add("dropping"); } });
+  wrap.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("text/x-sid") || hasFiles(e)) { e.preventDefault(); e.stopPropagation(); wrap.classList.add("dropping"); } });
   wrap.addEventListener("dragleave", () => wrap.classList.remove("dropping"));
   wrap.addEventListener("drop", async (e) => {
     let sid = e.dataTransfer.getData("text/x-sid");
     wrap.classList.remove("dropping");
+    if (!sid && hasFiles(e)) {                     // files from Finder: import, then line them up from where they landed
+      e.preventDefault(); e.stopPropagation();
+      const rect = wrap.getBoundingClientRect();
+      let t = snapT(S.main.view0 + ((e.clientX - rect.left) / rect.width) * mainSpan(), e.altKey);
+      try {
+        const got = await importFiles(e.dataTransfer.files);
+        await loadClipPeaks(got.map((x) => x.id));
+        for (const x of got) { await placeClip(x.id, t, 1, lane); t += (S.clipPeaks[x.id] || { secs: 0 }).secs; }
+      } catch (err) { alertErr(err); }
+      return;
+    }
     if (!sid) return;
     e.preventDefault(); e.stopPropagation();
     const rect = wrap.getBoundingClientRect(), span = mainSpan();
@@ -1296,6 +1312,69 @@ function selectCopyLane(n) {
     const names = laneNames(); buildLanes(names); laneChanged(names[0]); selectLane(l.parent in S.lanes ? l.parent : names[0]);
   };
 }
+
+// ------------------------------------------------------------ importing samples (files from Finder, or the bank)
+const AUDIO_RE = /\.(wav|aiff?|flac|mp3|m4a|ogg)$/i;
+const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+async function importFiles(fileList) {
+  const files = [...fileList].filter((f) => AUDIO_RE.test(f.name));
+  if (!files.length) { alert("Those aren't audio files (WAV, AIFF, FLAC, MP3, M4A)."); return []; }
+  const fd = new FormData();
+  files.forEach((f) => fd.append("files", f, f.name));
+  $("#overlay").classList.remove("hidden");
+  $("#oTitle").textContent = `Importing ${files.length} sample${files.length === 1 ? "" : "s"}`;
+  $("#oMsg").textContent = "reading tempo and key"; $("#oBar").style.width = "50%";
+  let r;
+  try { r = await api("POST", `/api/projects/${S.project.id}/samples/import`, fd); }
+  finally { $("#overlay").classList.add("hidden"); }
+  return afterImport(r);
+}
+function afterImport(r) {
+  if (r.errors && r.errors.length) alert(`Some files didn't import:\n${r.errors.join("\n")}`);
+  if (SM.open) { SM.list = r.samples.concat(SM.list.filter((x) => !r.samples.some((y) => y.id === x.id))); renderSampler(); }
+  if (r.samples.length) flash(r.samples.length === 1 ? `Imported ${r.samples[0].label.replace("Imported ", "")}` : `Imported ${r.samples.length} samples`);
+  return r.samples;
+}
+$("#sImport").onclick = () => $("#sFiles").click();
+$("#sFiles").onchange = async (e) => {
+  const got = await importFiles(e.target.files).catch((err) => { alertErr(err); return []; });
+  e.target.value = "";
+  if (got.length) loadSample(got[0].id).catch(alertErr);
+};
+// drop files onto the sampler
+$("#sampler").addEventListener("dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); e.stopPropagation(); $("#sampler").classList.add("dropping"); } });
+$("#sampler").addEventListener("dragleave", (e) => { if (e.target === $("#sampler")) $("#sampler").classList.remove("dropping"); });
+$("#sampler").addEventListener("drop", async (e) => {
+  $("#sampler").classList.remove("dropping");
+  if (!hasFiles(e)) return;
+  e.preventDefault(); e.stopPropagation();
+  const got = await importFiles(e.dataTransfer.files).catch((err) => { alertErr(err); return []; });
+  if (got.length) loadSample(got[0].id).catch(alertErr);
+});
+// the bank: everything saved to ~/Razormatic/bank (and folders you put in there)
+async function openBank() {
+  const r = await api("GET", "/api/bank"), sel = new Set();
+  const draw = (q = "") => {
+    const list = r.files.filter((f) => !q || f.path.toLowerCase().includes(q.toLowerCase()));
+    $("#bkBody").innerHTML = `
+      <div class="xrow"><input id="bkQ" type="text" placeholder="Search ${r.files.length} samples…" value="${esc(q)}" style="flex:1"></div>
+      <div class="bklist">${list.length ? list.map((f) => `<label class="bkrow"><input type="checkbox" data-p="${esc(f.path)}"${sel.has(f.path) ? " checked" : ""}><span>${esc(f.name)}</span><em class="dim">${esc(f.folder === "." ? "" : f.folder)}</em></label>`).join("")
+        : `<div class="dim" style="padding:14px 4px">${r.files.length ? "Nothing matches." : `The bank is empty. Use <b>Save to bank</b> in the Sampler, or put your own samples (and folders of them) in <span class="mono">${esc(r.folder)}</span>.`}</div>`}</div>
+      <div class="xfoot"><span class="mono dim">${esc(r.folder)}</span><div class="spacer"></div><button class="btn accent xgo" id="bkGo" ${sel.size ? "" : "disabled"}>Import ${sel.size || ""}</button></div>`;
+    $("#bkQ").oninput = (e) => { const v = e.target.value, pos = e.target.selectionStart; draw(v); $("#bkQ").focus(); $("#bkQ").setSelectionRange(pos, pos); };
+    $$("#bkBody .bkrow input").forEach((c) => (c.onchange = () => { c.checked ? sel.add(c.dataset.p) : sel.delete(c.dataset.p); $("#bkGo").disabled = !sel.size; $("#bkGo").textContent = `Import ${sel.size || ""}`; }));
+    $("#bkGo").onclick = async () => {
+      $("#bankDlg").classList.add("hidden");
+      const got = afterImport(await api("POST", `/api/projects/${S.project.id}/samples/import-bank`, { files: [...sel] }));
+      if (got.length) { if (!SM.open) await openSampler(got[0].id); else loadSample(got[0].id); }
+    };
+  };
+  draw();
+  $("#bankDlg").classList.remove("hidden");
+}
+$("#sBankOpen").onclick = () => openBank().catch(alertErr);
+$("#bkClose").onclick = () => $("#bankDlg").classList.add("hidden");
+$("#bankDlg").onclick = (e) => { if (e.target.id === "bankDlg") $("#bankDlg").classList.add("hidden"); };
 
 // ------------------------------------------------------------ overview height (drag the grip under it)
 const OV_MIN = 36, OV_MAX = 320, OV_DEF = 52;
@@ -1793,11 +1872,16 @@ function attachStepLane(wrap, n) {
     };
     window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
   });
-  wrap.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("text/x-sid")) { e.preventDefault(); wrap.classList.add("dropping"); } });
+  wrap.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("text/x-sid") || hasFiles(e)) { e.preventDefault(); e.stopPropagation(); wrap.classList.add("dropping"); } });
   wrap.addEventListener("dragleave", () => wrap.classList.remove("dropping"));
   wrap.addEventListener("drop", async (e) => {
     const raw = e.dataTransfer.getData("text/x-sid");
     wrap.classList.remove("dropping");
+    if (!raw && hasFiles(e)) {
+      e.preventDefault(); e.stopPropagation();
+      try { const got = await importFiles(e.dataTransfer.files); await addStepRows(stepLane(n), got.map((x) => x.id)); } catch (err) { alertErr(err); }
+      return;
+    }
     if (!raw) return;
     e.preventDefault();
     try { await addStepRows(stepLane(n), [await resolveDropSid(raw)]); } catch (err) { alertErr(err); }
@@ -1941,8 +2025,16 @@ async function selectStepLane(n) {
     };
     $("#seGrid").addEventListener("mouseover", over); window.addEventListener("mouseup", up);
   };
-  $("#seGrid").ondragover = (e) => { if (e.dataTransfer.types.includes("text/x-sid")) e.preventDefault(); };
-  $("#seGrid").ondrop = async (e) => { const raw = e.dataTransfer.getData("text/x-sid"); if (!raw) return; e.preventDefault(); addStepRows(lane, [await resolveDropSid(raw)]); };
+  $("#seGrid").ondragover = (e) => { if (e.dataTransfer.types.includes("text/x-sid") || hasFiles(e)) { e.preventDefault(); e.stopPropagation(); } };
+  $("#seGrid").ondrop = async (e) => {
+    const raw = e.dataTransfer.getData("text/x-sid");
+    if (!raw && hasFiles(e)) {
+      e.preventDefault(); e.stopPropagation();
+      try { const got = await importFiles(e.dataTransfer.files); await addStepRows(lane, got.map((x) => x.id)); } catch (err) { alertErr(err); }
+      return;
+    }
+    if (!raw) return; e.preventDefault(); addStepRows(lane, [await resolveDropSid(raw)]);
+  };
 }
 function renderStepRange(lane) {
   const el = $("#seRange"); if (!el) return;
@@ -1963,7 +2055,7 @@ $("#mSteps").onclick = () => newStepLane().catch(alertErr);
 
 // ------------------------------------------------------------ sampler
 const SDEF = { start: 0, end: null, fade_in: 0.002, fade_out: 0.005, pitch: 0, mode: "repitch", reverse: false,
-  gain_db: 0, normalize: false, hp: 0, lp: 0, attack: 0, decay: 0, sustain: 1, release: 0 };
+  gain_db: 0, normalize: false, hp: 0, lp: 0, attack: 0, decay: 0, sustain: 1, release: 0, loop: false, stretch: 1 };
 // Sampler preview. With an audio device it plays through the same engine as the lanes;
 // without one (browser playback) it falls back to Web Audio.
 const SPlay = {
@@ -2064,7 +2156,7 @@ function sDur() { return SM.data ? SM.data.sample.duration : 1; }
 
 function renderSampler() {
   $("#sItems").innerHTML = SM.list.length ? SM.list.map((x) => `<button draggable="true" title="Drag onto the Samples lane" data-sid="${x.id}" class="${x.id === SM.sid ? "on" : ""}"><b>${esc(x.name)}</b><small>${esc(x.label)}</small></button>`).join("")
-    : `<span class="dim">Drag on a lane to select a range, then <b>Send to Sampler</b>.</span>`;
+    : `<span class="dim">Drag on a lane to select a range, then <b>Send to Sampler</b>. Or drop audio files here.</span>`;
   $$("#sItems button").forEach((b) => {
     b.onclick = () => loadSample(b.dataset.sid).catch(alertErr);
     b.ondragstart = (e) => { e.dataTransfer.setData("text/x-sid", b.dataset.sid); e.dataTransfer.effectAllowed = "copy"; };
@@ -2076,7 +2168,19 @@ function renderSampler() {
   const p = sp(), smp = SM.data.sample, pit = smp.pitch;
   $("#dSub").textContent = smp.label;
   $("#sName").value = smp.name;
-  $("#sInfo").textContent = pit ? `root ${pit.note}${pit.cents ? ` ${pit.cents > 0 ? "+" : ""}${pit.cents}¢` : ""}${pit.confidence === "guess" ? " (guess)" : ""}` : "no clear pitch (drums?)";
+  $("#sInfo").textContent = (smp.loop ? `loop · ${smp.loop.bpm} BPM${smp.loop.beats ? ` · ${smp.loop.beats} beats` : ""} · ` : "")
+    + (pit ? (pit.confidence === "key" ? `key ${smp.key.name}` : `root ${pit.note}${pit.cents ? ` ${pit.cents > 0 ? "+" : ""}${pit.cents}¢` : ""}${pit.confidence === "guess" ? " (guess)" : ""}`) : "no clear pitch (drums?)");
+  $("#sLoop").checked = !!p.loop;
+  const canFit = !!(smp.loop && smp.loop.bpm);
+  $("#sFit").classList.toggle("hidden", !canFit);
+  if (canFit) {
+    const f = smp.loop.bpm / S.project.out.bpm, on = Math.abs((p.stretch || 1) - 1) > 1e-4;
+    $("#sFit").classList.toggle("on", on);
+    $("#sFit").textContent = on ? "✓ Tempo fit" : "Fit tempo";
+    $("#sFit").title = on ? `Stretched from ${smp.loop.bpm} to the song's ${S.project.out.bpm} BPM, pitch kept. Click to hear it at its own tempo.`
+      : `Stretch this loop from ${smp.loop.bpm} to the song's ${S.project.out.bpm} BPM, pitch kept`;
+    $("#sFit").onclick = () => setP(on ? { stretch: 1 } : { stretch: +f.toFixed(6), loop: true });
+  }
   showLen();
   const semis = Math.round(p.pitch), cents = Math.round((p.pitch - semis) * 100);
   $("#sPitch").textContent = `${semis > 0 ? "+" : ""}${semis} st`;
@@ -2206,7 +2310,13 @@ function drawEnvelope(ctx, a, b, h, p) {
 
 // the song grid inside the grab: red bars, blue beats, faint 16ths
 function sampleGrid(dur) {
-  const o = S.project.out, smp = SM.data.sample, sixteenth = 60 / o.bpm / 4;
+  const o = S.project.out, smp = SM.data.sample;
+  if (smp.lane === "import") {               // an imported sample: its own grid from 0, at its own tempo
+    const sixteenth = 60 / ((smp.loop && smp.loop.bpm) || o.bpm) / 4, out = [];
+    for (let k = 0; k * sixteenth <= dur + 1e-6; k++) out.push({ t: k * sixteenth, k });
+    return out;
+  }
+  const sixteenth = 60 / o.bpm / 4;
   const k0 = Math.ceil((smp.t0 - o.bar1) / sixteenth - 1e-6), k1 = Math.floor((smp.t0 + dur - o.bar1) / sixteenth + 1e-6);
   const out = [];
   for (let k = k0; k <= k1; k++) out.push({ t: o.bar1 + k * sixteenth - smp.t0, k });

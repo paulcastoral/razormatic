@@ -258,6 +258,59 @@ def grab(pid: str, body: dict):
     return p.preview(s["id"])
 
 
+AUDIO_EXT = {".wav", ".aif", ".aiff", ".flac", ".mp3", ".m4a", ".ogg"}
+
+
+@app.post("/api/projects/{pid}/samples/import")
+async def import_samples(pid: str, files: list[UploadFile] = File(...)):
+    """Drop audio files in as samples (one-shots, or loops fitted to the song tempo)."""
+    p = get(pid)
+    out, errors = [], []
+    for f in files:
+        suffix = Path(f.filename or "x.wav").suffix.lower()
+        if suffix not in AUDIO_EXT:
+            errors.append(f"{f.filename}: not an audio file")
+            continue
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+            shutil.copyfileobj(f.file, tmp)
+        try:
+            out.append(p.import_sample(Path(tmp.name), Path(f.filename or "sample").stem))
+        except Exception as e:
+            errors.append(f"{f.filename}: {e}")
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+    return {"samples": out, "errors": errors}
+
+
+@app.get("/api/bank")
+def bank_list():
+    """What's in ~/Razormatic/bank (and folders inside it)."""
+    from .sampler import BANK
+    if not BANK.exists():
+        return {"folder": str(BANK), "files": []}
+    files = [{"path": str(f.relative_to(BANK)), "name": f.stem, "folder": str(f.parent.relative_to(BANK)),
+              "size": f.stat().st_size}
+             for f in sorted(BANK.rglob("*")) if f.is_file() and f.suffix.lower() in AUDIO_EXT]
+    return {"folder": str(BANK), "files": files[:2000]}
+
+
+@app.post("/api/projects/{pid}/samples/import-bank")
+def import_from_bank(pid: str, body: dict):
+    from .sampler import BANK
+    p = get(pid)
+    out, errors = [], []
+    for rel in body.get("files", [])[:64]:
+        f = (BANK / rel).resolve()
+        if BANK.resolve() not in f.parents or not f.exists():
+            errors.append(f"{rel}: not in the bank")
+            continue
+        try:
+            out.append(p.import_sample(f))
+        except Exception as e:
+            errors.append(f"{rel}: {e}")
+    return {"samples": out, "errors": errors}
+
+
 @app.patch("/api/projects/{pid}/samples/{sid}")
 def edit_sample(pid: str, sid: str, body: dict):
     p = get(pid)

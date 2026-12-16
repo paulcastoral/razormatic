@@ -431,3 +431,28 @@ def test_warp_preview_and_plan(tmp_path):
     s0, s1 = float(np.interp(4 * bar, dst, src)), float(np.interp(12 * bar, dst, src))
     seg = warp_segment(y, src, dst, s0, s1, sr)
     assert abs(len(seg) / sr - 8 * bar) < 0.01                     # 8 bars on the grid exactly
+
+
+def test_import_loops_and_one_shots(tmp_path):
+    from razormatic import project as proj, sampler as smp, audio as A
+    sr = A.SR
+    tk = np.arange(int(0.25 * sr)) / sr
+    kick = (np.sin(2 * np.pi * (50 + 120 * np.exp(-tk * 30)) * tk) * np.exp(-tk * 9)).astype(np.float32)
+    beat = 60 / 98.0
+    loop = np.zeros(int(round(8 * beat * sr)), np.float32)              # 8 beats at 98 BPM
+    for k in range(8):
+        loop[int(k * beat * sr):int(k * beat * sr) + len(kick)] += kick[:len(loop) - int(k * beat * sr)]
+    one = np.zeros(int(1.5 * sr), np.float32); one[:len(kick)] = kick     # one kick with a tail
+    st = lambda x: np.stack([x, x], 1)
+    (tmp_path / "t" / "samples").mkdir(parents=True)
+    p = proj.Project(tmp_path / "t")
+    p.meta = {"name": "T", "out": {"bpm": 122.5, "bar1": 0.0, "duration": 10.0, "key": "8A"}}
+    A.save(tmp_path / "Funk Loop.wav", st(loop)); A.save(tmp_path / "Kick 01.wav", st(one))
+    lp = p.import_sample(tmp_path / "Funk Loop.wav")
+    assert lp["loop"]["beats"] == 8 and abs(lp["loop"]["bpm"] - 98) < 0.5 and lp["lane"] == "import"
+    assert abs(lp["params"]["stretch"] - 98 / 122.5) < 1e-3 and lp["params"]["loop"]
+    out = smp.render(p.sample_raw(lp["id"]), lp["params"])
+    assert abs(len(out) / sr - 8 * 60 / 122.5) < 0.02                    # fitted: 8 beats at the song tempo
+    ks = p.import_sample(tmp_path / "Kick 01.wav")
+    assert ks["loop"] is None and ks["params"] == {} and ks["label"].startswith("Imported one-shot")
+    assert smp.loop_info(st(loop[:int(8 * beat * sr)]), "Break 98bpm")["bpm"] == 98.0

@@ -151,7 +151,10 @@
     <div id="dBody" class="dbody"></div>
     <div id="sampler" class="sampler hidden">
       <div class="sList">
-        <div class="k">SAMPLES</div>
+        <div class="sListHead"><span class="k">SAMPLES</span><div class="spacer"></div>
+          <button class="btn mini" id="sImport" title="Bring in audio files: one-shots, or loops (fitted to the song tempo). You can also drag files from Finder onto the sampler, the Samples lane or a step lane.">+ Import</button>
+          <button class="btn mini" id="sBankOpen" title="Samples saved in ~/Razormatic/bank">Bank</button>
+          <input type="file" id="sFiles" multiple accept="audio/*,.wav,.aif,.aiff,.flac,.mp3,.m4a,.ogg" hidden></div>
         <div id="sItems" class="sItems"></div>
       </div>
       <div class="sMain">
@@ -186,6 +189,7 @@
           <b id="sPitch" class="mono">+0 st</b>
           <button class="btn sq" id="sUp">+</button>
           <button class="btn" id="sSnap">Snap to key</button>
+          <button class="btn tog hidden" id="sFit" title="An imported loop: stretch it to the song's tempo, pitch kept">Fit to tempo</button>
         </div>
         <label class="slider"><span>cents</span><input type="range" min="-50" max="50" step="1" data-p="cents"><em></em></label>
         <div class="row">
@@ -242,6 +246,12 @@
   </div>
 </div>
 <div id="secMenu" class="secmenu hidden"></div>
+<div id="bankDlg" class="modal hidden">
+  <div class="mbox">
+    <div class="mhead"><b>Sample bank</b><button class="mx" id="bkClose" title="Close (Esc)">✕</button></div>
+    <div id="bkBody"></div>
+  </div>
+</div>
 <script src="/static/app.js"></script>
 </body>
 </html>

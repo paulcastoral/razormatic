@@ -321,3 +321,12 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 .lane.folded .deep{top:7px}
 .wprev{display:flex;align-items:center;gap:8px;margin:0 0 6px}
 .wprev.off{opacity:.35;pointer-events:none}
+.sListHead{display:flex;align-items:center;gap:4px}
+.btn.mini{height:22px;padding:0 7px;font-size:11px;border-radius:5px}
+#sampler.dropping{outline:2px dashed var(--accent);outline-offset:-4px}
+.bklist{max-height:52vh;overflow:auto;margin:8px 0;border:1px solid var(--line);border-radius:8px;background:#141518}
+.bkrow{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--line);cursor:pointer}
+.bkrow:hover{background:var(--panel2)}
+.bkrow span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bkrow em{font-style:normal;font-size:11px}
+.bkrow input{accent-color:var(--accent)}

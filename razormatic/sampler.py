@@ -32,6 +32,7 @@ DEFAULTS = {
     "hp": 0.0, "lp": 0.0,               # Hz, 0 = off
     "attack": 0.0, "decay": 0.0, "sustain": 1.0, "release": 0.0,  # seconds / level
     "loop": False,                      # a loop: no fades or envelope, so the seam stays seamless
+    "stretch": 1.0,                     # length x this, pitch kept (fits an imported loop to the song tempo)
 }
 
 
@@ -115,6 +116,29 @@ def _pitch(x: np.ndarray, semis: float, mode: str, sr: int) -> np.ndarray:
     return np.stack([librosa.effects.pitch_shift(x[:, c], sr=sr, n_steps=semis) for c in range(x.shape[1])], axis=1).astype(np.float32)
 
 
+def _stretch(x: np.ndarray, factor: float, sr: int) -> np.ndarray:
+    """Make it `factor` times as long without changing the pitch."""
+    if abs(factor - 1) < 1e-4 or not (0.25 <= factor <= 4):
+        return x
+    from .warp import have_rubberband
+
+    if have_rubberband():
+        import pyrubberband as pyrb
+
+        for args in ({"--fine": ""}, {}):
+            try:
+                y = pyrb.time_stretch(x, sr, 1 / factor, rbargs=args).astype(np.float32)
+                break
+            except Exception:
+                y = None
+        if y is not None:
+            return y
+    import librosa
+
+    y = np.stack([librosa.effects.time_stretch(x[:, c], rate=1 / factor) for c in range(x.shape[1])], axis=1)
+    return y.astype(np.float32)
+
+
 def _filter(x: np.ndarray, hp: float, lp: float, sr: int) -> np.ndarray:
     from scipy.signal import butter, sosfilt
 
@@ -150,6 +174,7 @@ def render(raw: np.ndarray, p: dict | None, sr: int = SR) -> np.ndarray:
     x = raw[a:b].astype(np.float32).copy()
     if s["reverse"]:
         x = x[::-1].copy()
+    x = _stretch(x, float(s["stretch"] or 1.0), sr)
     x = _pitch(x, float(s["pitch"]), s["mode"], sr)
     x = _filter(x, float(s["hp"]), float(s["lp"]), sr)
     if not s["loop"]:
@@ -166,6 +191,49 @@ def render(raw: np.ndarray, p: dict | None, sr: int = SR) -> np.ndarray:
         x = x / pk * 0.98
     x = x * float(10 ** (float(s["gain_db"]) / 20))
     return np.clip(x, -1, 1).astype(np.float32)
+
+
+# ------------------------------------------------------------------ imported samples
+BEAT_COUNTS = (1, 2, 4, 8, 16, 32, 64)
+
+
+def loop_info(x: np.ndarray, name: str = "", sr: int = SR) -> dict | None:
+    """Is this a loop? Its tempo and length in beats, or None for a one-shot.
+
+    A file name like "funk_98bpm" or "Disco Loop 120" wins; otherwise the length has to
+    come out as a whole number of beats at a believable tempo near the detected one.
+    """
+    import re
+
+    import librosa
+
+    dur = len(x) / sr
+    if dur < 1.0:
+        return None
+    said = re.search(r"(?<!\d)(\d{2,3}(?:\.\d+)?)\s*-?\s*bpm", name, re.I)          # "98bpm", "98 BPM"
+    bare = re.search(r"(?:^|[\s_\-])(\d{2,3})(?:[\s_\-]|$)", name)                    # "Funk_98_Am"
+    named = float(said.group(1)) if said and 60 <= float(said.group(1)) <= 200 else None
+    hint = float(bare.group(1)) if bare and 60 <= float(bare.group(1)) <= 200 else None
+    y = audio.mono(x)
+    y22 = librosa.resample(y, orig_sr=sr, target_sr=22050)
+    onsets = librosa.onset.onset_detect(y=y22, sr=22050, units="time")
+    if len(onsets) < 3 and not named:
+        return None                                  # a long one-shot: a pad, a hit with a tail
+    tempo = named or hint or float(np.atleast_1d(librosa.beat.beat_track(y=y22, sr=22050)[0])[0])
+    best = None
+    for n in BEAT_COUNTS:
+        bpm = 60 * n / dur
+        if not 60 <= bpm <= 200:
+            continue
+        # how close to the detected tempo, allowing half / double time
+        err = min(abs(np.log2(bpm / tempo) - k) for k in (-1, 0, 1)) if tempo > 0 else 1
+        if not 80 <= bpm <= 160:
+            err += 0.05                              # double / half time fit too: prefer the usual range
+        if best is None or err < best[0]:
+            best = (err, n, bpm)
+    if best is None or best[0] > 0.08:               # not a whole number of beats at any sane tempo
+        return {"bpm": round(named, 2), "beats": None} if named else None
+    return {"bpm": round(best[2], 3), "beats": best[1]}
 
 
 # ------------------------------------------------------------------ slicing

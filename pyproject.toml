@@ -26,7 +26,7 @@ dependencies = [
     "torchaudio>=2.11",
     # DeFormer (Meta, CC-BY-NC 4.0): the 12-instrument split; weights are gated on Hugging Face
     "deformer @ git+https://github.com/facebookresearch/DeFormer",
-    "huggingface_hub>=0.24",
+    "huggingface_hub>=0.34",       # 0.34+ has the `hf` command
 ]
 
 [project.optional-dependencies]

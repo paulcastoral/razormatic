@@ -23,7 +23,9 @@ song into piano, keys, guitar, acoustic, horns & wind, strings, mallets and more
 gated (CC-BY-NC 4.0, non-commercial), so once:
 
 1. Request access at <https://huggingface.co/facebook/DeFormer> (Meta approves it by hand).
-2. Sign in on the Mac: `uvx hf auth login` and paste a read token from huggingface.co/settings/tokens.
+2. Sign in on the Mac: from the Razormatic folder run `uv run hf auth login` and paste a Read token
+   from huggingface.co/settings/tokens. (Older installs: `uv run huggingface-cli login`.)
+3. Wait for Meta's approval. Razormatic tells you which of these steps is still missing.
 
 The first split then downloads `deformer_m.pt` (a few hundred MB) into `~/Razormatic/models`. Or drop
 the file there yourself. `RAZORMATIC_DEFORMER=s` uses the smaller, faster model.

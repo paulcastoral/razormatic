@@ -7,7 +7,7 @@ Stems that come out silent are dropped (DeFormer routes a missing instrument's s
 and whatever none of the stems caught is kept as "other", so the lanes still add up to the song.
 
 The weights are gated on Hugging Face (CC-BY-NC 4.0, non-commercial): request access once at
-https://huggingface.co/facebook/DeFormer, then sign in on this Mac with `hf auth login`
+https://huggingface.co/facebook/DeFormer, then sign in on this Mac with `uv run hf auth login` (from the Razormatic folder)
 (or drop deformer_m.pt / deformer_s.pt into ~/Razormatic/models). Runs in its own process,
 on the M2's GPU when it can, the CPU otherwise.
 """
@@ -34,8 +34,17 @@ LABELS = {"guitar": "Guitar", "acoustic": "Acoustic gtr", "horns": "Horns & wind
           "fx": "FX", "keys": "Keys", "strings": "Strings", "sitar": "Sitar", "piano": "Piano"}
 SILENT_DB = -42.0      # a stem this far below the input (RMS) is treated as empty
 OTHER_DB = -30.0       # keep the left-over as "other" when it's at least this loud
-GATED = ("DeFormer's weights are gated. Request access at https://huggingface.co/facebook/DeFormer, "
-         "then run `hf auth login` in Terminal (or put deformer_m.pt in ~/Razormatic/models) and try again.")
+PAGE = "https://huggingface.co/facebook/DeFormer"
+LOGIN = "`uv run hf auth login` in Terminal, from the Razormatic folder"
+# the three ways the download is refused, each with the one step that's missing
+NOT_SIGNED_IN = (f"This Mac isn't signed in to Hugging Face. Request access at {PAGE} if you haven't, "
+                 f"then run {LOGIN} and paste a Read token from huggingface.co/settings/tokens. "
+                 "(Or put deformer_m.pt in ~/Razormatic/models.)")
+PENDING = (f"You're signed in, but Meta hasn't approved your DeFormer access yet. They review requests by hand; "
+           f"once {PAGE} shows the files instead of the request form, try again.")
+NO_REQUEST = (f"You're signed in, but this account hasn't been given DeFormer access. Request it at {PAGE}, "
+              "then try again once it's approved.")
+GATED = NOT_SIGNED_IN
 
 
 def size() -> str:
@@ -61,15 +70,32 @@ def checkpoint(progress=lambda p, m: None) -> Path:
     try:
         from huggingface_hub import hf_hub_download
     except ImportError as e:
-        raise RuntimeError(GATED) from e
+        raise RuntimeError(NOT_SIGNED_IN) from e
     progress(0.0, f"Downloading DeFormer ({name}, once)")
     try:
         return Path(hf_hub_download(REPO, name, local_dir=str(MODELS)))
     except Exception as e:     # gated / not signed in / no access yet
         msg = str(e)
-        if any(k in msg for k in ("401", "403", "gated", "restricted", "authenticated", "Unauthorized")):
-            raise RuntimeError(GATED) from e
+        if any(k in msg for k in ("401", "403", "gated", "restricted", "authenticated", "Unauthorized", "awaiting")):
+            raise RuntimeError(why_refused(msg)) from e
         raise
+
+
+def why_refused(msg: str) -> str:
+    """Which step is missing: signing in, Meta's approval, or the request itself."""
+    try:
+        from huggingface_hub import get_token
+        signed_in = bool(get_token())
+    except Exception:
+        signed_in = False
+    if not signed_in:
+        return NOT_SIGNED_IN
+    low = msg.lower()
+    if "awaiting" in low or "pending" in low or "review" in low:
+        return PENDING
+    if "not in the authorized list" in low or "ask for access" in low or "403" in low:
+        return NO_REQUEST
+    return PENDING
 
 
 def run(wav: Path, out_dir: Path, progress=lambda p, m: None, drop: tuple = ()) -> dict[str, Path]:

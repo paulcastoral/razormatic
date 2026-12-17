@@ -17,6 +17,17 @@ The first run takes a few minutes. uv installs Python 3.12, PyTorch, Beat This!
 and Demucs, and the first analysis and stem split each download a model (~80 MB
 each). After that, everything works offline.
 
+**Instruments (12-stem split, optional).** The Grid tab's **Instruments** option, and **⇣** on
+the Other lane, use Meta's [DeFormer](https://github.com/facebookresearch/DeFormer) to split a
+song into piano, keys, guitar, acoustic, horns & wind, strings, mallets and more. Its weights are
+gated (CC-BY-NC 4.0, non-commercial), so once:
+
+1. Request access at <https://huggingface.co/facebook/DeFormer> (Meta approves it by hand).
+2. Sign in on the Mac: `uvx hf auth login` and paste a read token from huggingface.co/settings/tokens.
+
+The first split then downloads `deformer_m.pt` (a few hundred MB) into `~/Razormatic/models`. Or drop
+the file there yourself. `RAZORMATIC_DEFORMER=s` uses the smaller, faster model.
+
 ## Using it
 
 1. **Load:** drop a WAV, AIFF, FLAC or MP3 on the home screen.

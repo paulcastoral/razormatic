@@ -387,3 +387,36 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 .slchips{display:flex;flex-wrap:wrap;gap:4px;max-width:560px;max-height:62px;overflow:auto}
 .slchips .chip{border:1px solid var(--line2);background:var(--panel2);color:var(--ink);border-radius:999px;padding:2px 9px;font-size:11px;cursor:grab}
 .slchips .chip:hover{border-color:var(--accent)}
+
+/* the Stems tab: every stem stacked, a selection bar and a sample tray */
+#stems{display:flex;flex-direction:column}
+.stbar{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--line);flex:none}
+.stbar .btn.round{width:32px;height:32px;border-radius:50%;padding:0}
+.stbar .btn.round.on{background:var(--accent);color:#141518}
+.stview{flex:1;min-height:0;display:flex;flex-direction:column;position:relative;overflow:hidden}
+.strulerrow{display:flex;height:22px;flex:none;border-bottom:1px solid var(--line)}
+.strulerrow .canvaswrap{flex:1;border:0;border-radius:0}
+.sthead{width:170px;flex:none}
+.stlanes{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column}
+.strow{display:flex;flex:1 1 0;min-height:36px;max-height:170px;border-bottom:1px solid var(--line)}
+.strow.child .sthead{padding-left:20px}
+.strow .sthead{display:flex;align-items:center;gap:6px;padding:0 8px;font-size:12px;background:var(--panel);border-right:1px solid var(--line)}
+.strow .sthead .nm{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.strow .sthead .sw{width:8px;height:8px;border-radius:2px;flex:none}
+.strow .sthead .ms{width:20px;height:20px;font-size:10px}
+.strow .canvaswrap{flex:1;border:0;border-radius:0;cursor:text}
+.strow.off .canvaswrap{opacity:.35}
+.strow.sel .sthead{background:var(--panel2)}
+.sthead-line{position:absolute;top:0;bottom:0;width:1px;background:#fff;pointer-events:none;display:none}
+.stselbox{position:absolute;top:0;bottom:0;background:rgba(95,211,138,.22);border:1px solid #5fd38a;border-radius:2px;cursor:grab;pointer-events:auto}
+.stselbox:active{cursor:grabbing}
+.stselbar{display:flex;align-items:center;gap:6px;padding:6px 12px;border-top:1px solid var(--line);background:var(--panel);flex:none}
+.sttray{display:flex;align-items:center;gap:10px;padding:8px 12px;border-top:1px solid var(--line);min-height:62px;flex:none;background:var(--panel2)}
+.sttray.drop{outline:2px dashed var(--accent);outline-offset:-4px}
+.sttrayitems{display:flex;gap:6px;overflow-x:auto;flex:1;min-width:0}
+.sttrayitems .tchip{flex:none;display:flex;flex-direction:column;justify-content:center;gap:2px;width:118px;height:44px;padding:3px 8px;border-radius:6px;border:1px solid var(--line2);background:var(--panel);cursor:pointer;font-size:11px;text-align:left;color:var(--ink)}
+.sttrayitems .tchip:hover{border-color:var(--accent)}
+.sttrayitems .tchip.new{border-color:#5fd38a}
+.sttrayitems .tchip b{font-weight:600;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.sttrayitems .tchip small{color:var(--dim);font-size:10px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.sttrayitems .tchip i{display:block;height:3px;border-radius:2px}

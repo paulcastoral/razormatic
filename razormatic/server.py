@@ -65,7 +65,9 @@ def get(pid: str) -> Project:
 # ------------------------------------------------------------------ api
 @app.get("/api/status")
 def status():
+    from . import instsep
     return {"rubberband": have_rubberband(), "demucs": stems_mod.available(), "deeper": deepsep.available(),
+            "instruments": instsep.available(),
             "player": player().status()}
 
 
@@ -301,9 +303,10 @@ def edit_pad(pid: str, i: int, body: dict):
 
 @app.post("/api/projects/{pid}/samples")
 def grab(pid: str, body: dict):
-    p = get(pid)
     try:
-        s = p.grab(body["lane"], body["t0"], body["t1"], body.get("name"))
+        with _edit_lock:          # two quick grabs (tray + Sampler) must not overwrite each other
+            p = get(pid)
+            s = p.grab(body["lane"], body["t0"], body["t1"], body.get("name"))
     except (KeyError, ValueError) as e:
         raise HTTPException(400, str(e))
     return p.preview(s["id"])

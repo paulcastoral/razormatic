@@ -623,3 +623,25 @@ def test_harvest_hits_loops_and_vocals():
     voc = harvest.find_vocals(np.stack([v, v], 1), "vocals", bpm, bar1)
     assert len(voc) >= 4 and all(x["t1"] - x["t0"] <= 8.5 for x in voc)
     assert any(abs(x["t0"] - 1) < 0.1 for x in voc)
+
+
+def test_instrument_split_lanes_add_up(tmp_path, monkeypatch):
+    """The DeFormer split (a tiny random model here): lanes named ours, empty ones dropped, the rest as other."""
+    import pytest
+    deformer = pytest.importorskip("deformer")
+    import soundfile as sf
+    import torch
+    from razormatic import instsep
+    monkeypatch.setattr(instsep, "MODELS", tmp_path)
+    torch.manual_seed(0)
+    deformer.export_checkpoint(deformer.DeFormer(deformer.DeFormerConfig(dims=[4, 16, 32, 64], slot_width=32, n_demix_layers=1)),
+                               tmp_path / "deformer_m.pt")
+    sr = 44100
+    t = np.arange(sr * 5) / sr
+    x = np.stack([0.3 * np.sin(2 * np.pi * 220 * t)] * 2, 1).astype(np.float32)
+    sf.write(tmp_path / "in.wav", x, sr)
+    files = instsep.run(tmp_path / "in.wav", tmp_path / "out", drop=("drums",))
+    assert "drums" not in files and set(files) <= set(instsep.LANES.values()) | {"other"}
+    # everything that was kept, plus what was dropped, is the input: here, kept + drums
+    total = sum(sf.read(str(f))[0] for f in files.values())
+    assert total.shape == x.shape

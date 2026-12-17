@@ -266,7 +266,7 @@ async function openProject(id) {
 function setScreen(name) {
   if (name !== "samp" && SM.open) { SM.open = false; SPlay.stop(); }
   S.screen = name;
-  ["home", "grid", "main", "samp"].forEach((n) => $(`#${n}`).classList.toggle("hidden", n !== name));
+  ["home", "grid", "main", "stems", "samp"].forEach((n) => $(`#${n}`).classList.toggle("hidden", n !== name));
   const ready = !!(S.project && S.project.out && S.project.stage === "ready");
   $("#tabs").classList.toggle("hidden", name === "home");
   $$("#tabs button").forEach((b) => {
@@ -281,6 +281,7 @@ async function showTab(tab) {
   if (tab === "grid") { P.stop(true); SPlay.stop(); return showGrid(); }
   if (S.project.stage !== "ready") return;
   if (tab === "main") return showMain();
+  if (tab === "stems") return openStems();
   if (tab === "samp") return openSampler();
 }
 $$("#tabs button").forEach((b) => (b.onclick = () => showTab(b.dataset.tab).catch(alertErr)));
@@ -553,11 +554,18 @@ $("#gGo").onclick = async () => {
 
 // ------------------------------------------------------------ main screen
 const LANE_COLORS = { drums: "#ffb35c", bass: "#6fe0ff", vocals: "#ff8fc8", other: "#7cf0b0", guitar: "#b4e36b", piano: "#a9b4ff",
+  // the 12-instrument split
+  keys: "#8f9bff", acoustic: "#d6e88a", horns: "#ffd25a", strings: "#ff9f80", mallets: "#7fe3d0", sitar: "#e0a8ff", fx: "#9aa0a8",
+  "other.piano": "#a9b4ff", "other.keys": "#8f9bff", "other.guitar": "#b4e36b", "other.acoustic": "#d6e88a", "other.horns": "#ffd25a",
+  "other.strings": "#ff9f80", "other.mallets": "#7fe3d0", "other.sitar": "#e0a8ff", "other.fx": "#9aa0a8", "other.rest": "#7cf0b0",
   mix: "#c9ccd2", samples: "#c4a2ff", steps: "#ffd84a",
   // split deeper: shades of the parent's colour
   "drums.kick": "#ff9a3c", "drums.snare": "#ffc46b", "drums.toms": "#e89a52", "drums.hats": "#ffe08a", "drums.ride": "#f3c98f", "drums.crash": "#ffd7b0",
   "vocals.lead": "#ff7fbf", "vocals.backing": "#ffb8dc" };
-const DEEPER = { drums: "kick / snare / toms / hats / ride / crash", vocals: "lead / backing vocals" };
+const DEEPER = { drums: "kick / snare / toms / hats / ride / crash", vocals: "lead / backing vocals",
+  other: "instruments: piano / keys / guitar / horns / strings ..." };
+const STEM_NAMES = { acoustic: "Acoustic gtr", horns: "Horns & wind", fx: "FX", rest: "Rest" };
+const stemName = (w) => STEM_NAMES[w] || w[0].toUpperCase() + w.slice(1);
 const isStep = (n) => n.startsWith("steps:");
 const stepLane = (n) => (S.steps || []).find((l) => `steps:${l.id}` === n);
 const isCopy = (n) => n.startsWith("copy:");
@@ -624,6 +632,8 @@ async function showMain() {
   if (S.loaded === S.project.id) {   // already loaded: just switch back to it
     setScreen("main"); steps(4); updateStatus();
     await P.load("mix");    // the Grid tab plays the source
+    const first = Object.keys(S.lanes)[0];
+    if (first && $(`.lane[data-lane="${first}"]`)) laneChanged(first);   // solo / mute may have changed in Stems
     requestAnimationFrame(drawMain);
     if (S.sel && !S.edit) selectLane(S.sel);
     return;
@@ -668,7 +678,7 @@ function buildLanes(names) {
     const st = S.lanes[n], sl = stepLane(n);
     const part = n.includes(".") ? n.split(".") : null, cl = copyLane(n);
     if (cl) el.classList.add("child");
-    const title = n === "mix" ? "Full track" : sl ? esc(sl.name) : cl ? `↳ ${esc(cl.name)}` : part ? part[1][0].toUpperCase() + part[1].slice(1) : n[0].toUpperCase() + n.slice(1);
+    const title = n === "mix" ? "Full track" : sl ? esc(sl.name) : cl ? `↳ ${esc(cl.name)}` : part ? stemName(part[1]) : stemName(n);
     el.innerHTML = `<div class="head"><div class="nm"><span class="sw" style="background:${laneColor(n)}"></span><span class="lt">${title}</span><span class="dim" style="font-weight:400;font-size:10px">${n === "mix" ? "" : n === "samples" ? "SAMPLER" : sl ? "STEPS" : cl ? "COPY" : part ? part[0].toUpperCase() : "STEM"}</span></div>
       <button class="fold" title="Minimize / expand this lane (click LANES to do all)">▾</button>
       ${DEEPER[n] ? `<button class="deep" data-deep="${n}" title="Split deeper: ${DEEPER[n]}">⇣ split</button>` : part && DEEPER[part[0]] ? `<button class="deep" data-join="${part[0]}" title="Join the ${part[0]} parts back into one lane">⇡ join</button>` : ""}
@@ -1079,7 +1089,7 @@ function tick() {
     $("#mPos").textContent = `${Math.floor(beat / 4) + 1}.${((beat % 4) + 4) % 4 + 1}`;
     $("#mTime").textContent = `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, "0")}`;
     stepPlayhead(t);
-  }
+  } else if (S.screen === "stems" && S.project && S.project.out) stemsTick(t);
   if (P.fallback && P.playing && $("#fallbackAudio").paused) { P.playing = false; updatePlayButtons(); }
   if (P.fallback && P.loopR && P.playing) {
     const au = $("#fallbackAudio"), [a, b] = P.loopR, t = au.currentTime;
@@ -1095,9 +1105,10 @@ document.addEventListener("keydown", async (e) => {
   if (!$("#exportDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#exportDlg").classList.add("hidden"); return; }
   if (!$("#bankDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#bankDlg").classList.add("hidden"); return; }
   if (e.code === "Escape" && S.screen === "main" && S.range) { setRange(null); return; }
-  if (S.project && S.screen !== "home" && !e.metaKey && !e.ctrlKey && !e.altKey && ["Digit1", "Digit2", "Digit3"].includes(e.code)) {
-    showTab({ Digit1: "grid", Digit2: "main", Digit3: "samp" }[e.code]).catch(alertErr); return;
+  if (S.project && S.screen !== "home" && !e.metaKey && !e.ctrlKey && !e.altKey && ["Digit1", "Digit2", "Digit3", "Digit4"].includes(e.code)) {
+    showTab({ Digit1: "grid", Digit2: "main", Digit3: "stems", Digit4: "samp" }[e.code]).catch(alertErr); return;
   }
+  if (S.screen === "stems") { stemsKey(e); return; }
   if (S.screen === "samp") {
     if (e.code === "Space") { e.preventDefault(); $("#sPlay").click(); }
     return;
@@ -1696,7 +1707,7 @@ function editName() {
   return n;
 }
 const laneTitle = (n) => (n === "mix" ? "Full track" : n === "samples" ? "Samples" : isStep(n) ? (stepLane(n) || {}).name || "Steps"
-  : isCopy(n) ? (copyLane(n) || {}).name || "Copy" : n.includes(".") ? n.split(".")[1][0].toUpperCase() + n.split(".")[1].slice(1) : n[0].toUpperCase() + n.slice(1));
+  : isCopy(n) ? (copyLane(n) || {}).name || "Copy" : n.includes(".") ? stemName(n.split(".")[1]) : stemName(n));
 function exportRanges() {
   const o = S.project.out, out = [["all", "Entire song", 0, o.duration]];
   const add = (k, label, r) => r && r.t1 > r.t0 && out.push([k, `${label} · ${rangeText(r).split(" · ")[0]} from ${barPos(r.t0)}`, r.t0, r.t1]);
@@ -2906,11 +2917,11 @@ function drawCtx() {
   };
   if (smp && smp.lane !== "import" && smp.t1 > smp.t0) mark(smp.t0, smp.t1, "#5fd38a", "rgba(95,211,138,.22)");
   if (HV.hover) mark(HV.hover.t0, HV.hover.t1, "#ffd38a", "rgba(255,211,138,.25)");
-  const lbl = HV.hover ? HV.hover.label : smp ? (smp.lane === "import" ? "imported · no song spot" : `${laneLabelOf(lane)} · bar ${barPos(smp.t0)}`) : "";
+  const lbl = HV.hover ? HV.hover.label : smp ? (smp.lane === "import" ? "imported · no song spot" : `${laneLabelOf(lane)} · ${barPos(smp.t0)}`) : "";
   $("#sCtxName").textContent = `${laneLabelOf(lane).toUpperCase()}`;
   $("#sCtxName").title = `${lbl}\nClick the strip to hear one bar of this lane from there.`;
 }
-function laneLabelOf(n) { return n === "mix" ? "Full mix" : n.replace(".", " · "); }
+function laneLabelOf(n) { return n === "mix" ? "Full mix" : n.includes(".") ? `${stemName(n.split(".")[0])} · ${stemName(n.split(".")[1])}` : stemName(n); }
 $("#sCtxWrap").addEventListener("click", (e) => {
   if (!SM.open) return;
   const r = e.currentTarget.getBoundingClientRect(), T = arrTotal(), o = S.project.out;
@@ -3008,5 +3019,223 @@ async function keepBest() {
 $("#hScan").onclick = () => scanHarvest().catch(alertErr);
 $("#hKeepBest").onclick = () => keepBest().catch(alertErr);
 $$("#hFilt button").forEach((b) => (b.onclick = () => { HV.filt = b.dataset.k; renderHarvest(); drawCtx(); }));
+
+// ------------------------------------------------------------ Stems tab: lanes stacked, select, keep into the tray
+const STM = { view: null, sel: null, tray: [], fresh: new Set(), hearing: null };
+function stemRows() {
+  const o = S.project.out, stems = o.stems && o.stems.length ? o.stems : [];
+  return ["mix", ...stems];
+}
+function stView() {
+  const T = arrTotal(), v = STM.view;
+  if (!v) return [0, T];
+  const len = Math.max(240 / S.project.out.bpm, Math.min(T, v[1] - v[0])), a = Math.max(0, Math.min(T - len, v[0]));
+  return [a, a + len];
+}
+async function openStems() {
+  if (S.loaded !== S.project.id) await showMain();
+  setScreen("stems"); steps(4);
+  await P.load("mix");
+  buildStemRows();
+  await loadTray();
+  requestAnimationFrame(drawStems);
+}
+function buildStemRows() {
+  const box = $("#stLanes");
+  box.innerHTML = stemRows().map((n) => {
+    const child = n.includes("."), has = !!S.lanes[n];
+    return `<div class="strow${child ? " child" : ""}" data-lane="${esc(n)}">
+      <div class="sthead"><span class="sw" style="background:${laneColor(n)}"></span><span class="nm" title="${esc(laneLabelOf(n))}">${esc(child ? stemName(n.split(".")[1]) : laneTitle(n))}</span>
+        ${DEEPER[n] && !(S.project.out.split || {})[n] && S.status && (n === "other" ? S.status.instruments : S.status.deeper) ? `<button class="ms deep" title="Split deeper: ${esc(DEEPER[n])}">⇣</button>` : ""}
+        ${has ? `<button class="ms mute" title="Mute">M</button><button class="ms solo" title="Solo">S</button>` : `<span class="dim tiny">whole song</span>`}</div>
+      <div class="canvaswrap"></div></div>`;
+  }).join("");
+  $$("#stLanes .strow").forEach((row) => {
+    const n = row.dataset.lane, st = S.lanes[n];
+    if (st) {
+      row.querySelector(".mute").onclick = () => { st.mute = !st.mute; P.lane(n, st); stemStates(); };
+      row.querySelector(".solo").onclick = () => { st.solo = !st.solo; P.lane(n, st); stemStates(); };
+    }
+    const deep = row.querySelector(".deep");
+    if (deep) deep.onclick = () => splitDeeper(n).then(openStems).catch(alertErr);
+    attachStemDrag(row.querySelector(".canvaswrap"), n);
+  });
+  stemStates();
+}
+function stemStates() {
+  const solo = Object.values(S.lanes).some((v) => v.solo);
+  $$("#stLanes .strow").forEach((row) => {
+    const v = S.lanes[row.dataset.lane];
+    row.classList.toggle("sel", !!STM.sel && STM.sel.lane === row.dataset.lane);
+    if (!v) { row.classList.toggle("off", solo); return; }
+    row.querySelector(".mute").classList.toggle("on", v.mute);
+    row.querySelector(".solo").classList.toggle("on", v.solo);
+    row.classList.toggle("off", solo ? !v.solo : v.mute);
+  });
+}
+function drawStems() {
+  if (S.screen !== "stems") return;
+  const o = S.project.out, [a, b] = stView();
+  drawGridLines(layer($("#stRuler"), "g"), a, b, o.bpm, o.bar1, { labels: true });
+  const hv = HV.items ? hvAll() : [];
+  $$("#stLanes .strow").forEach((row) => {
+    const n = row.dataset.lane, wrap = row.querySelector(".canvaswrap");
+    drawWave(layer(wrap, "w"), S.waves[n] || S.waves.mix, a, b, { bg: "#0b0b0c", map: (t) => arrMap(t, n), gain: 1 });
+    const g = layer(wrap, "g");
+    drawGridLines(g, a, b, o.bpm, o.bar1, {});
+    const { ctx, w, h } = fit(layer(wrap, "o"));
+    const x = (t) => ((t - a) / (b - a)) * w;
+    for (const it of hv) if (it.lane === n) { ctx.fillStyle = HV_COL[it.kind]; ctx.fillRect(x(it.t0), h - 4, Math.max(2, x(it.t1) - x(it.t0)), 3); }
+    for (const smp of STM.tray) if (smp.lane === n && smp.t1 > smp.t0) {       // where tray samples came from
+      ctx.fillStyle = STM.fresh.has(smp.id) ? "#5fd38a" : "rgba(196,162,255,.7)"; ctx.fillRect(x(smp.t0), 0, Math.max(2, x(smp.t1) - x(smp.t0)), 3);
+    }
+    wrap.querySelectorAll(".stselbox").forEach((el) => el.remove());
+    if (STM.sel && STM.sel.lane === n) {
+      const el = document.createElement("div");
+      el.className = "stselbox"; el.draggable = !STM.dragging;
+      if (STM.dragging) el.style.pointerEvents = "none";
+      el.style.left = `${((STM.sel.t0 - a) / (b - a)) * 100}%`; el.style.width = `${((STM.sel.t1 - STM.sel.t0) / (b - a)) * 100}%`;
+      el.title = "Drag down into the tray to keep it";
+      el.ondragstart = (e) => { e.dataTransfer.setData("text/x-stemsel", "1"); e.dataTransfer.effectAllowed = "copy"; };
+      wrap.appendChild(el);
+    }
+  });
+  stemSelBar();
+}
+function stSnap(t, free) {
+  if (free) return t;
+  const o = S.project.out, [a, b] = stView(), per = 60 / o.bpm;
+  const step = (b - a) / per > 64 ? per : per / 4;           // beats when zoomed out, 16ths when zoomed in
+  return o.bar1 + Math.round((t - o.bar1) / step) * step;
+}
+function attachStemDrag(wrap, lane) {
+  wrap.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || e.target.classList.contains("stselbox")) return;
+    wrap.setPointerCapture(e.pointerId);
+    STM.dragging = true;
+    const r = wrap.getBoundingClientRect(), [a, b] = stView(), T = arrTotal();
+    const tAt = (cx) => Math.max(0, Math.min(T, a + ((cx - r.left) / r.width) * (b - a)));
+    const t0 = stSnap(tAt(e.clientX), e.altKey);
+    let moved = false;
+    const move = (ev) => {
+      const t1 = stSnap(tAt(ev.clientX), ev.altKey || e.altKey);
+      if (Math.abs(ev.clientX - e.clientX) > 3) moved = true;
+      if (!moved) return;
+      STM.sel = { lane, t0: Math.min(t0, t1), t1: Math.max(t0, t1) };
+      if (STM.sel.t1 - STM.sel.t0 < 0.02) STM.sel = null;
+      stemStates(); drawStems();
+    };
+    const up = (ev) => {
+      wrap.removeEventListener("pointermove", move); wrap.removeEventListener("pointerup", up); wrap.removeEventListener("pointercancel", up);
+      STM.dragging = false; drawStems();
+      if (!moved) {        // a click: move the playhead there, and drop the selection
+        STM.sel = null; stopHearing(); stemStates(); drawStems();
+        P.seek(tAt(ev.clientX)).catch(() => {});
+      } else if (STM.sel && STM.hearing) hearSel(STM.hearing === "all");   // follow the new selection while hearing
+    };
+    wrap.addEventListener("pointermove", move); wrap.addEventListener("pointerup", up); wrap.addEventListener("pointercancel", up);
+  });
+  wrap.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const r = wrap.getBoundingClientRect(), [a, b] = stView(), T = arrTotal();
+    if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+      const d = ((e.shiftKey ? e.deltaY : e.deltaX) / r.width) * (b - a);
+      STM.view = [a + d, b + d];
+    } else {
+      const c = a + ((e.clientX - r.left) / r.width) * (b - a), f = Math.exp(e.deltaY * (e.ctrlKey ? 0.01 : 0.002));
+      const len = Math.min(T, (b - a) * f);
+      STM.view = len >= T - 1e-6 ? null : [c - (c - a) * (len / (b - a)), c - (c - a) * (len / (b - a)) + len];
+    }
+    if (STM.view) STM.view = stView();
+    drawStems();
+  }, { passive: false });
+}
+function stemSelBar() {
+  const bar = $("#stSelBar"), sel = STM.sel;
+  bar.classList.toggle("hidden", !sel);
+  if (!sel) return;
+  const o = S.project.out, beats = (sel.t1 - sel.t0) / (60 / o.bpm);
+  $("#stSelInfo").textContent = `${laneLabelOf(sel.lane)} · ${barPos(sel.t0)} · ${beats >= 1 ? `${+beats.toFixed(2)} beats` : `${Math.round((sel.t1 - sel.t0) * 1000)} ms`}`;
+  $("#stHear").classList.toggle("on", STM.hearing === "lane");
+  $("#stHearAll").classList.toggle("on", STM.hearing === "all");
+}
+// hear the selection, looped, through the song player (one lane soloed, or everything)
+function hearSel(all) {
+  const sel = STM.sel;
+  if (!sel) return;
+  SPlay.stop();
+  STM.hearing = all ? "all" : "lane";
+  P.setLoop([sel.t0, sel.t1], all || sel.lane === "mix" ? null : sel.lane);
+  P.seek(sel.t0).then(() => P.playing ? null : P.play()).then(() => { updatePlayButtons(); stemSelBar(); }).catch(alertErr);
+}
+function stopHearing() {
+  if (!STM.hearing) return;
+  STM.hearing = null; P.setLoop(null); P.stop(); updatePlayButtons(); stemSelBar();
+}
+async function keepSel(open) {
+  const sel = STM.sel;
+  if (!sel) return;
+  stopHearing();
+  const res = await api("POST", `/api/projects/${S.project.id}/samples`, { lane: sel.lane, t0: sel.t0, t1: sel.t1 });
+  STM.fresh.add(res.sample.id);
+  if (open) { SM.sid = res.sample.id; return openSampler(res.sample.id); }
+  await loadTray();
+  drawStems();
+  flash(`Kept ${res.sample.name}`);
+}
+async function loadTray() {
+  const r = await api("GET", `/api/projects/${S.project.id}/samples`);
+  STM.tray = r.samples;
+  const box = $("#stTrayItems");
+  $("#stTrayHint").classList.toggle("hidden", r.samples.length > 3);
+  box.innerHTML = r.samples.map((x) => `<button class="tchip${STM.fresh.has(x.id) ? " new" : ""}" data-sid="${x.id}" title="${esc(x.label)} · click plays · double-click opens in the Sampler">
+    <i style="background:${laneColor(x.lane === "import" ? "samples" : x.lane || "samples")}"></i><b>${esc(x.name)}</b><small>${esc(x.label)}</small></button>`).join("");
+  $$("#stTrayItems .tchip").forEach((b) => {
+    b.onclick = () => trayPlay(b.dataset.sid).catch(alertErr);
+    b.ondblclick = () => openSampler(b.dataset.sid).catch(alertErr);
+  });
+}
+async function trayPlay(sid) {
+  stopHearing(); SPlay.stopSong();
+  if (SPlay.engine()) return api("POST", "/api/player/preview", { project: S.project.id, sid, loop: false });
+  const a = new Audio(sUrl(`${sid}_preview.wav`)); a.play().catch(() => {});
+}
+function stemsTick(t) {
+  const head = $("#stHead"), [a, b] = stView(), rows = $("#stLanes");
+  const o = S.project.out, per = 60 / o.bpm, beat = Math.floor((t - o.bar1) / per);
+  $("#stPos").textContent = `${Math.floor(beat / 4) + 1}.${((beat % 4) + 4) % 4 + 1}`;
+  $("#stPlay").textContent = P.playing ? "■" : "▶";
+  $("#stPlay").classList.toggle("on", P.playing);
+  if (P.playing && STM.view && !STM.hearing && (t > b || t < a)) { STM.view = [t, t + (b - a)]; STM.view = stView(); drawStems(); }
+  const lanesW = rows.clientWidth - 170;
+  if (t < a || t > b || lanesW <= 0) { head.style.display = "none"; return; }
+  head.style.display = "block"; head.style.left = `${170 + ((t - a) / (b - a)) * lanesW}px`;
+}
+function stemsKey(e) {
+  if (e.code === "Space") {
+    e.preventDefault();
+    if (STM.hearing || P.playing) { stopHearing(); P.stop(); updatePlayButtons(); return; }
+    if (STM.sel) hearSel(false); else P.play().then(updatePlayButtons);
+  } else if (e.code === "Enter" && STM.sel) { e.preventDefault(); keepSel(false).catch(alertErr); }
+  else if (e.code === "Escape") { STM.sel = null; stopHearing(); stemStates(); drawStems(); }
+}
+$("#stPlay").onclick = () => {
+  if (P.playing) { stopHearing(); P.stop(); updatePlayButtons(); } else P.play().then(updatePlayButtons);
+};
+$("#stHear").onclick = () => (STM.hearing === "lane" ? stopHearing() : hearSel(false));
+$("#stHearAll").onclick = () => (STM.hearing === "all" ? stopHearing() : hearSel(true));
+$("#stKeep").onclick = () => keepSel(false).catch(alertErr);
+$("#stToSampler").onclick = () => keepSel(true).catch(alertErr);
+$("#stClear").onclick = () => { STM.sel = null; stopHearing(); stemStates(); drawStems(); };
+$("#stFit").onclick = () => { STM.view = null; drawStems(); };
+$("#stUnsolo").onclick = () => {
+  for (const [n, v] of Object.entries(S.lanes)) if (v.solo || v.mute) { v.solo = false; v.mute = false; P.lane(n, v); }
+  stemStates();
+};
+const tray = $("#stTray");
+tray.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("text/x-stemsel")) { e.preventDefault(); tray.classList.add("drop"); } });
+tray.addEventListener("dragleave", () => tray.classList.remove("drop"));
+tray.addEventListener("drop", (e) => { e.preventDefault(); tray.classList.remove("drop"); keepSel(false).catch(alertErr); });
+window.addEventListener("resize", () => { if (S.screen === "stems") drawStems(); });
 
 showHome().catch(alertErr);

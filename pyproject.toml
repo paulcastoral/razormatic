@@ -24,6 +24,9 @@ dependencies = [
     # audio-separator needs torch 2.13+ on Apple Silicon; torchaudio no longer has to match torch exactly
     "torch>=2.13,<3",
     "torchaudio>=2.11",
+    # DeFormer (Meta, CC-BY-NC 4.0): the 12-instrument split; weights are gated on Hugging Face
+    "deformer @ git+https://github.com/facebookresearch/DeFormer",
+    "huggingface_hub>=0.24",
 ]
 
 [project.optional-dependencies]

@@ -27,7 +27,7 @@ JOBS = {
     "vocals": ("mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt",
                {"vocals": "lead", "instrumental": "backing"}, "MelBand RoFormer karaoke · lead / backing"),
 }
-DEEPER = {"drums": "drums", "vocals": "vocals"}     # which lanes can be split deeper, and with what
+DEEPER = {"drums": "drums", "vocals": "vocals", "other": "inst"}     # which lanes can be split deeper, and with what
 
 
 def available() -> bool:

@@ -3,6 +3,7 @@
   fast   htdemucs      4 stems  (the default)
   clean  htdemucs_ft   4 stems, cleaner, about 4x slower (four specialist models)
   six    htdemucs_6s   6 stems: adds guitar and piano
+  inst   DeFormer      up to 12 instrument families (piano, keys, guitar, horns, strings ...), see instsep.py
 """
 from __future__ import annotations
 
@@ -14,9 +15,10 @@ from pathlib import Path
 
 log = logging.getLogger("razormatic")
 
-STEMS = ["drums", "bass", "vocals", "guitar", "piano", "other"]   # lane order
+STEMS = ["drums", "bass", "vocals", "guitar", "acoustic", "piano", "keys", "horns", "strings", "mallets",
+         "sitar", "fx", "other"]   # lane order
 QUALITY = {"fast": ("htdemucs", "Demucs"), "clean": ("htdemucs_ft", "Demucs fine-tuned"),
-           "six": ("htdemucs_6s", "Demucs 6-stem")}
+           "six": ("htdemucs_6s", "Demucs 6-stem"), "inst": ("deformer", "DeFormer 12 instruments")}
 
 
 def available() -> bool:
@@ -29,6 +31,9 @@ def available() -> bool:
 
 def separate(wav: Path, out_dir: Path, progress=lambda p, m: None, quality: str = "fast") -> dict[str, Path]:
     """Split `wav` into stem WAVs (drums / bass / vocals / other, plus guitar / piano for "six") in `out_dir`."""
+    if quality == "inst":
+        from . import instsep
+        return instsep.run(wav, out_dir, progress)
     model, label = QUALITY.get(quality, QUALITY["fast"])
     out_dir.mkdir(parents=True, exist_ok=True)
     bag = 4 if quality == "clean" else 1      # the fine-tuned model runs four passes, one per stem

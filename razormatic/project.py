@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import copy
 import json
+import threading
+import os
 import re
 import shutil
 import time
@@ -42,6 +44,11 @@ def _load_cached(path: Path) -> np.ndarray:
 def slug(name: str) -> str:
     s = re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-").lower()
     return (s or "track")[:40]
+
+
+def instsep_labels() -> dict:
+    from .instsep import LABELS
+    return LABELS
 
 
 class SamplerMixin:
@@ -656,7 +663,10 @@ class Project(SamplerMixin, StepsMixin, EditMixin):
 
     def save(self) -> None:
         self.meta["updated"] = time.time()
-        self.meta_path.write_text(json.dumps(self.meta, indent=1))
+        # write a temp file and swap it in, so a request reading at the same moment never sees half a file
+        tmp = self.meta_path.with_name(f".{self.meta_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(self.meta, indent=1))
+        os.replace(tmp, self.meta_path)
 
     def path(self, *parts) -> Path:
         return self.dir.joinpath(*parts)
@@ -890,7 +900,14 @@ class Project(SamplerMixin, StepsMixin, EditMixin):
         kind = deepsep.DEEPER.get(lane)
         if not kind or lane not in out.get("stems", []):
             raise ValueError(f"The {lane} lane can't be split deeper")
-        files = deepsep.run(kind, self.path("stems", f"{lane}.wav"), self.path("stems", lane), progress)
+        if kind == "inst":      # the "other" stem into instruments; drums / bass / vocals here would only be bleed
+            from . import instsep
+            files = instsep.run(self.path("stems", f"{lane}.wav"), self.path("stems", lane), progress,
+                                drop=("drums", "bass", "vocals"))
+            if "other" in files:     # what no instrument caught: "other.rest"
+                files["rest"] = files.pop("other").rename(self.path("stems", lane, "rest.wav"))
+        else:
+            files = deepsep.run(kind, self.path("stems", f"{lane}.wav"), self.path("stems", lane), progress)
         keep = []
         for part, f in files.items():
             y = audio.load(f)
@@ -939,8 +956,9 @@ class Project(SamplerMixin, StepsMixin, EditMixin):
             except StopIteration:
                 return "Steps"
         if "." in name:
-            return name.split(".", 1)[1].capitalize()
-        return name.capitalize()
+            part = name.split(".", 1)[1]
+            return instsep_labels().get(part, part.capitalize())
+        return instsep_labels().get(name, name.capitalize())
 
     def processed_lane(self, name: str, st: dict, extra: dict | None = None) -> np.ndarray | None:
         """One lane as heard: arranged, through its EQ and gain (mute / solo not applied)."""

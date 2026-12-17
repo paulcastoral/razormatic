@@ -14,7 +14,8 @@
   <nav id="tabs" class="tabs hidden">
     <button data-tab="grid" title="Grid check: bar 1, tempo, warp and stems (1)">Grid</button>
     <button data-tab="main" title="Arrange: lanes, edits, steps and export (2)">Arrange</button>
-    <button data-tab="samp" title="Sampler: harvest, shape and slice samples, build the DJS-1000 kit (3)">Sampler</button>
+    <button data-tab="stems" title="Stems: every stem and instrument lane stacked; select a bit of any lane and drop it in the tray (3)">Stems</button>
+    <button data-tab="samp" title="Sampler: harvest, shape and slice samples, build the DJS-1000 kit (4)">Sampler</button>
   </nav>
   <div class="spacer"></div>
   <div id="steps" class="steps"></div>
@@ -107,8 +108,9 @@
           <button data-stems="fast" title="Demucs: drums, bass, vocals, other. Quickest.">Fast · 4</button>
           <button data-stems="clean" title="Demucs fine-tuned: the same 4 stems, cleaner, less bleed. About 4x slower.">Clean · 4</button>
           <button data-stems="six" title="Demucs 6-stem: adds guitar and piano lanes.">6 stems</button>
+          <button data-stems="inst" title="DeFormer (Meta): up to 12 instrument lanes: drums, bass, vocals, piano, keys, guitar, acoustic, horns & wind, strings, mallets, sitar, FX. Empty ones are dropped; whatever none of them caught stays as Other. Needs Hugging Face access to the weights (once).">Instruments</button>
         </div>
-        <div class="dim tiny">Split drums into kick / snare / hats, or vocals into lead / backing, later from the lane.</div>
+        <div class="dim tiny">Split drums into kick / snare / hats, vocals into lead / backing, or Other into instruments, later from the lane.</div>
       </div>
       <div class="spacer"></div>
       <button id="gGo" class="btn go">WARP &amp; SPLIT STEMS →</button>
@@ -160,6 +162,36 @@
     <label class="check" title="Metronome click"><input type="checkbox" id="mClick"> click</label>
     <label class="dim" title="Selections snap to this. Hold alt to ignore it.">Q <select id="mQuant"><option value="4">1 bar</option><option value="1" selected>1 beat</option><option value="0.5">1/8</option><option value="0.25">1/16</option><option value="0">off</option></select></label>
     <label class="dim">view <select id="mZoom"><option value="" hidden>custom</option><option value="8">8 bars</option><option value="16">16 bars</option><option value="32" selected>32 bars</option><option value="64">64 bars</option><option value="0">all</option></select></label>
+  </div>
+</section>
+
+<!-- STEMS: the lanes on their own, with a tray to collect samples into -->
+<section id="stems" class="screen hidden">
+  <div class="stbar">
+    <button class="btn round" id="stPlay" title="Play / stop (space)">▶</button>
+    <span class="mono" id="stPos">1.1</span>
+    <span class="dim small" id="stHint">drag on a lane to select · space plays it · scroll to zoom, shift-scroll to move · S / M solo and mute (shared with Arrange)</span>
+    <div class="spacer"></div>
+    <button class="btn mini" id="stUnsolo" title="Clear every solo and mute">Clear S / M</button>
+    <button class="btn mini" id="stFit" title="See the whole song">fit</button>
+  </div>
+  <div class="stview">
+    <div class="strulerrow"><div class="sthead"></div><div class="canvaswrap" id="stRuler"></div></div>
+    <div id="stLanes" class="stlanes"></div>
+    <div id="stHead" class="sthead-line"></div>
+  </div>
+  <div id="stSelBar" class="stselbar hidden">
+    <span class="mono" id="stSelInfo"></span>
+    <button class="btn mini" id="stHear" title="Hear just this lane, looped (space)">▶ Hear lane</button>
+    <button class="btn mini" id="stHearAll" title="Hear the whole mix over this stretch, looped">▶ Hear all</button>
+    <button class="btn mini accent" id="stKeep" title="Keep it as a sample in the tray (Enter)">⤓ To tray</button>
+    <button class="btn mini" id="stToSampler" title="Keep it and open it in the Sampler">Open in Sampler →</button>
+    <button class="btn mini" id="stClear" title="Clear the selection (Esc)">✕</button>
+  </div>
+  <div class="sttray" id="stTray" title="Drop a selection here to keep it as a sample">
+    <span class="k">TRAY</span>
+    <div id="stTrayItems" class="sttrayitems"></div>
+    <span class="dim tiny" id="stTrayHint">drag a selection down here, or hit ⤓ To tray · click plays · double-click opens in the Sampler</span>
   </div>
 </section>
 

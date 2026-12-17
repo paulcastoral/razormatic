@@ -580,3 +580,46 @@ def test_pad_roles_and_djs_layout():
     assert got[9] == "e" and got[13] == "a" and got[14] == "h"
     assert pads.settings(5, "hat_open")["choke"] == 1 and pads.settings(13, "loop")["mode"] == "Loop"
     assert pads.settings(8, "bass") == {"mode": "Gate", "quantize": True, "master_tempo": False, "choke": None}
+
+
+def test_harvest_hits_loops_and_vocals():
+    """Harvest finds the drum hits by kind, one loop per section kind on a downbeat, and vocal phrases."""
+    from razormatic import harvest
+    from razormatic.pads import SLOTS  # noqa: F401  (pads module loads)
+    sr, bpm, bar1 = 44100, 120.0, 0.0
+    beat = 60 / bpm
+    n = int(16 * 4 * beat * sr)
+    t = np.arange(int(0.25 * sr)) / sr
+    kick = (np.sin(2 * np.pi * 55 * t * (1 + 2 * np.exp(-t * 30))) * np.exp(-t * 14)).astype(np.float32)
+    rng = np.random.default_rng(0)
+    hat = (rng.standard_normal(int(0.05 * sr)) * np.exp(-np.arange(int(0.05 * sr)) / sr * 90) * 0.4).astype(np.float32)
+    drums = np.zeros(n, np.float32)
+    for b in range(64):
+        i = int(b * beat * sr)
+        drums[i:i + len(kick)] += kick
+        j = int((b + 0.5) * beat * sr)
+        drums[j:j + len(hat)] += hat[: max(0, n - j)]
+    drums = np.stack([drums, drums], 1)
+    hits = harvest.find_hits({"drums": drums}, None, bpm, bar1)
+    roles = {h["role"] for h in hits}
+    assert "kick" in roles
+    assert any(r.startswith("hat") or r in ("perc", "shaker") for r in roles)
+    k = [h for h in hits if h["role"] == "kick"][0]
+    assert abs((k["t0"] / beat) - round(k["t0"] / beat)) < 0.05 and k["t1"] - k["t0"] <= beat + 1e-6
+    blocks = [{"a": 0.0, "b": 16 * beat, "name": "Intro", "kind": "intro"},
+              {"a": 16 * beat, "b": 64 * beat, "name": "Verse", "kind": "verse"}]
+    loops = harvest.find_loops(blocks, {"drums": drums, "mix": None}, bpm, bar1)
+    assert {l["label"].split(" · ")[1] for l in loops} == {"Intro", "Verse"}
+    for l in loops:
+        assert abs(l["t0"] / (4 * beat) - round(l["t0"] / (4 * beat))) < 1e-6        # on a downbeat
+    # singing: three phrases with gaps, one long run that has to be cut at a breath
+    v = np.zeros(int(30 * sr), np.float32)
+    for a, b in [(1, 3), (4, 5.5), (8, 20)]:
+        tt = np.arange(int((b - a) * sr)) / sr
+        env = np.ones_like(tt)
+        if b - a > 8:
+            env *= 1 - 0.97 * np.exp(-((tt - 6) ** 2) / 0.02)             # a breath at 6 s in
+        v[int(a * sr):int(b * sr)] = 0.3 * np.sin(2 * np.pi * 220 * tt) * env
+    voc = harvest.find_vocals(np.stack([v, v], 1), "vocals", bpm, bar1)
+    assert len(voc) >= 4 and all(x["t1"] - x["t0"] <= 8.5 for x in voc)
+    assert any(abs(x["t0"] - 1) < 0.1 for x in voc)

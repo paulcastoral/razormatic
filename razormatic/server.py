@@ -13,6 +13,7 @@ from pathlib import Path
 from fastapi import Body, FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+import numpy as np
 import soundfile as sf
 
 from . import audio, deepsep, stems as stems_mod
@@ -246,6 +247,56 @@ def _sample_or_404(p: Project, sid: str):
 def samples(pid: str):
     p = get(pid)
     return {"samples": sorted(p.samples().values(), key=lambda s: s.get("created", 0), reverse=True), "pads": p.pads()}
+
+
+@app.post("/api/projects/{pid}/harvest")
+def harvest(pid: str):
+    """Scan the song for samples worth keeping (a job: it reads every stem)."""
+    p = get(pid)
+    return {"job": job(lambda progress: p.harvest(progress))}
+
+
+@app.post("/api/projects/{pid}/audition")
+def audition(pid: str, body: dict):
+    """Hear a stretch of a lane through the speakers (or as a WAV without an audio device)."""
+    p = get(pid)
+    lane, t0, t1 = body.get("lane", ""), float(body.get("t0", 0)), float(body.get("t1", 0))
+    if body.get("stop"):
+        player().preview_stop()
+        return {"ok": True}
+    try:
+        x = p.lane_array(lane) if lane in p.lane_files() else p.arranged_mix() if lane == "mix" else None
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    if x is None:
+        raise HTTPException(400, f"No lane {lane}")
+    y = x[int(max(0, t0) * audio.SR): int(t1 * audio.SR)].copy()
+    k = min(len(y), int(0.004 * audio.SR))
+    if k:
+        ramp = np.linspace(1, 0, k, dtype=np.float32)
+        y[-k:] *= ramp[:, None] if y.ndim == 2 else ramp
+    if body.get("wav") or not player().status().get("available"):
+        buf = io.BytesIO()
+        sf.write(buf, y, audio.SR, format="WAV", subtype="PCM_16")
+        return Response(buf.getvalue(), media_type="audio/wav", headers={"Cache-Control": "no-store"})
+    player().preview(y.astype(np.float32), loop=bool(body.get("loop")))
+    return {"ok": True}
+
+
+@app.patch("/api/projects/{pid}/pads/{i}")
+def edit_pad(pid: str, i: int, body: dict):
+    """Move a pad's slice start / end (dragging a slice marker)."""
+    p = get(pid)
+    pads = p.pads()
+    if not 0 <= i < 16 or not pads[i]:
+        raise HTTPException(404, "Empty pad")
+    for k in ("start", "end"):
+        if k in body:
+            pads[i]["params"][k] = round(max(0.0, float(body[k])), 6)
+    if pads[i]["params"].get("end") and pads[i]["params"]["end"] - (pads[i]["params"].get("start") or 0) < 0.005:
+        raise HTTPException(400, "That slice would be empty")
+    p.save()
+    return {"pads": pads}
 
 
 @app.post("/api/projects/{pid}/samples")

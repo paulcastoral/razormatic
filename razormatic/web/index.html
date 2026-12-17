@@ -11,6 +11,11 @@
 <header class="top">
   <a class="logo" href="#" id="homeLink">RAZOR<span>MATIC</span></a>
   <div id="topInfo" class="topinfo"></div>
+  <nav id="tabs" class="tabs hidden">
+    <button data-tab="grid" title="Grid check: bar 1, tempo, warp and stems (1)">Grid</button>
+    <button data-tab="main" title="Arrange: lanes, edits, steps and export (2)">Arrange</button>
+    <button data-tab="samp" title="Sampler: harvest, shape and slice samples, build the DJS-1000 kit (3)">Sampler</button>
+  </nav>
   <div class="spacer"></div>
   <div id="steps" class="steps"></div>
 </header>
@@ -117,7 +122,6 @@
     <div class="mtools">
       <button id="mEdit" class="btn" title="Edit mode: select whole beats across every lane and cut / copy / paste / repeat them (E)">✂ Edit</button>
       <button id="mSteps" class="btn" title="Add a drum step lane (starts with your sampler pads as rows)">+ Steps</button>
-      <button id="mSampler" class="btn">Sampler</button>
     </div>
     <div class="spacer"></div>
     <div class="transport">
@@ -149,7 +153,30 @@
   <div class="detail" id="detail">
     <div class="dhead"><b id="dTitle">Click a lane</b><span id="dSub" class="dim"></span></div>
     <div id="dBody" class="dbody"></div>
-    <div id="sampler" class="sampler hidden">
+  </div>
+  <div class="mfoot">
+    <span id="mStatus" class="dim"></span>
+    <div class="spacer"></div>
+    <label class="check" title="Metronome click"><input type="checkbox" id="mClick"> click</label>
+    <label class="dim" title="Selections snap to this. Hold alt to ignore it.">Q <select id="mQuant"><option value="4">1 bar</option><option value="1" selected>1 beat</option><option value="0.5">1/8</option><option value="0.25">1/16</option><option value="0">off</option></select></label>
+    <label class="dim">view <select id="mZoom"><option value="" hidden>custom</option><option value="8">8 bars</option><option value="16">16 bars</option><option value="32" selected>32 bars</option><option value="64">64 bars</option><option value="0">all</option></select></label>
+  </div>
+</section>
+
+<!-- SAMPLER -->
+<section id="samp" class="screen hidden">
+  <div class="sctx">
+    <div class="lanehead dim" id="sCtxName" title="Where the sample came from in the song. Click to hear that spot.">SOURCE</div>
+    <div class="canvaswrap" id="sCtxWrap"></div>
+  </div>
+    <div id="sampler" class="sampler">
+      <div class="sHarvest">
+        <div class="sListHead"><span class="k">HARVEST</span><div class="spacer"></div>
+          <button class="btn mini accent" id="hScan" title="Scan the song (as arranged) for clean drum hits, loops and breaks, and vocal phrases">Scan song</button></div>
+        <div class="hFilt" id="hFilt"><button data-k="all" class="on">All</button><button data-k="hit">Hits</button><button data-k="loop">Loops</button><button data-k="vocal">Vocals</button></div>
+        <div id="hItems" class="hItems"><span class="dim">Scan the song and Razormatic suggests the cleanest kick, snare and hat hits, a loop or break from each section, and the vocal phrases. Click one to hear it, <b>Keep</b> to make it a sample.</span></div>
+        <div class="row"><button class="btn mini" id="hKeepBest" disabled title="Keep the best hit of each kind, a drum loop and a vocal, then lay out the pads">Keep best + lay out pads</button></div>
+      </div>
       <div class="sList">
         <div class="sListHead"><span class="k">SAMPLES</span><div class="spacer"></div>
           <button class="btn mini" id="sImport" title="Bring in audio files: one-shots, or loops (fitted to the song tempo). You can also drag files from Finder onto the sampler, the Samples lane or a step lane.">+ Import</button>
@@ -223,14 +250,13 @@
         <button class="btn" id="sKit" title="Write a folder of 01–16 WAVs plus a Pad sheet for DJS-TSP Project Creator">Export kit folder</button>
         <span id="sKitMsg" class="dim small"></span>
       </div>
-    </div>
   </div>
   <div class="mfoot">
-    <span id="mStatus" class="dim"></span>
+    <span id="sStatus" class="dim">drag across the waveform to select · drag S / E or a slice marker · scroll or pinch to zoom · double-click to see it all</span>
     <div class="spacer"></div>
-    <label class="check" title="Metronome click"><input type="checkbox" id="mClick"> click</label>
-    <label class="dim" title="Selections snap to this. Hold alt to ignore it.">Q <select id="mQuant"><option value="4">1 bar</option><option value="1" selected>1 beat</option><option value="0.5">1/8</option><option value="0.25">1/16</option><option value="0">off</option></select></label>
-    <label class="dim">view <select id="mZoom"><option value="" hidden>custom</option><option value="8">8 bars</option><option value="16">16 bars</option><option value="32" selected>32 bars</option><option value="64">64 bars</option><option value="0">all</option></select></label>
+    <button class="btn mini" id="sZoomOut" title="Zoom out">−</button>
+    <button class="btn mini" id="sZoomAll" title="See the whole sample">fit</button>
+    <button class="btn mini" id="sZoomIn" title="Zoom in">＋</button>
   </div>
 </section>
 

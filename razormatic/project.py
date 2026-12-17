@@ -16,6 +16,7 @@ from .analyze import analyze
 from . import sampler as smp
 from . import steps as steps_mod
 from . import deepsep
+from . import harvest as harvest_mod
 from . import pads as pads_mod
 from . import sections as sections_mod
 from . import export as export_mod
@@ -56,12 +57,12 @@ class SamplerMixin:
         return p
 
     def grab(self, lane: str, t0: float, t1: float, name: str | None = None) -> dict:
-        if lane not in self.lane_files():
+        if lane not in self.lane_files() and lane != "mix":
             raise KeyError(f"no lane {lane}")
         t0, t1 = sorted((max(0.0, float(t0)), float(t1)))
         if t1 - t0 < 0.01:
             raise ValueError("Selection is too short")
-        src = self.lane_array(lane)          # as arranged in edit mode
+        src = self.lane_array(lane) if lane in self.lane_files() else self.arranged_mix()   # as arranged in edit mode
         raw = src[int(t0 * audio.SR): int(t1 * audio.SR)].copy()
         if not len(raw):
             raise ValueError("Selection is past the end of the song")
@@ -831,6 +832,57 @@ class Project(SamplerMixin, StepsMixin, EditMixin):
         out["sections"] = sections_mod.clean(secs, out.get("src_duration", out["duration"]))
         self.save()
         return out["sections"]
+
+    def section_blocks(self) -> list:
+        """The sections as they fall in the song now (after edits): [{a, b, name, kind}]."""
+        out, acc = [], 0.0
+        secs = self.meta["out"].get("sections") or []
+        for p in self.segs():
+            if not arrange.only(p) and p[0] > arrange.SILENT / 2:
+                for s in secs:
+                    lo, hi = max(s["t0"], p[0]), min(s["t1"], p[0] + p[1])
+                    if hi - lo > 1e-3:
+                        a = acc + lo - p[0]
+                        if out and out[-1]["name"] == s["name"] and abs(out[-1]["b"] - a) < 1e-3:
+                            out[-1]["b"] = acc + hi - p[0]
+                        else:
+                            out.append({"a": a, "b": acc + hi - p[0], "name": s["name"], "kind": s["kind"]})
+            acc += p[1]
+        return out
+
+    def harvest(self, progress=lambda p, m: None) -> dict:
+        """Scan the song for clean drum hits, loops and breaks, and vocal phrases."""
+        o = self.meta["out"]
+        files = self.lane_files()
+        progress(0.05, "Reading the stems")
+        hit_lanes = {n: self.lane_array(n) for n in files if n.startswith("drums.") and n.split(".")[1] in ("kick", "snare", "hats", "toms", "crash", "ride")}
+        if not hit_lanes and "drums" in files:
+            hit_lanes = {"drums": self.lane_array("drums")}
+        rest = [self.lane_array(n) for n in files if not n.startswith("drums") and n != "mix"]
+        others = sum(rest) if rest else None
+        progress(0.25, "Finding clean drum hits")
+        hits = harvest_mod.find_hits(hit_lanes, others, o["bpm"], o["bar1"]) if hit_lanes else []
+        progress(0.6, "Finding loops and breaks")
+        self.sections()
+        loop_lanes = {"mix": None}
+        if "drums" in files:
+            loop_lanes["drums"] = self.lane_array("drums")
+        elif any(n.startswith("drums.") for n in files):
+            loop_lanes["drums"] = sum(self.lane_array(n) for n in files if n.startswith("drums."))
+        for n in files:
+            if not n.startswith("drums") and n != "mix":
+                loop_lanes[n] = self.lane_array(n)
+        loops = harvest_mod.find_loops(self.section_blocks(), loop_lanes, o["bpm"], o["bar1"])
+        if "drums" not in files:                 # the drum loop is cut from the parts: grab from the mix
+            for l in loops:
+                if l["lane"] == "drums":
+                    l["lane"] = "mix"
+                    l["label"] = l["label"].replace("Drum loop", "Groove").replace("Break", "Break (mix)")
+        progress(0.85, "Finding vocal phrases")
+        vlane = "vocals" if "vocals" in files else "vocals.lead" if "vocals.lead" in files else None
+        vocals = harvest_mod.find_vocals(self.lane_array(vlane) if vlane else None, vlane or "", o["bpm"], o["bar1"])
+        progress(1.0, "Done")
+        return json.loads(json.dumps({"hits": hits, "loops": loops, "vocals": vocals}, default=float))
 
     def split_deeper(self, lane: str, progress=lambda p, m: None) -> list[str]:
         """Split a stem lane into parts (drums -> kick / snare / ..., vocals -> lead / backing)."""

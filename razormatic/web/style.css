@@ -347,3 +347,43 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 .pad.full.sec2{background:#132a33;color:#9fe9ff;border-color:#2a6a7a}
 .pad.full.sec3{background:#2a2040;color:#d9c6ff;border-color:#5a4690}
 .pad.full.sec1{background:#332c10;color:#ffe08a;border-color:#7a6a2a}
+
+/* tabs: Grid · Arrange · Sampler */
+.tabs{display:flex;gap:2px;margin-left:18px;background:var(--panel2);border-radius:8px;padding:3px}
+.tabs button{border:0;background:transparent;color:#9a9da4;font:600 12px Inter,-apple-system,sans-serif;padding:5px 14px;border-radius:6px;cursor:pointer}
+.tabs button:hover:not(:disabled){color:var(--ink)}
+.tabs button.on{background:var(--accent);color:#141518}
+.tabs button:disabled{opacity:.35;cursor:default}
+
+/* the Sampler tab: harvest | waveform | pads, with the shaping controls under the waveform */
+#samp .sctx{display:flex;height:54px;flex:none;border-bottom:1px solid var(--line)}
+#samp .sctx .lanehead{width:170px;flex:none;display:flex;align-items:center;padding:0 10px;font-size:11px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;cursor:pointer}
+#samp .sctx .canvaswrap{flex:1;min-height:0;border:none;border-radius:0;cursor:pointer}
+#samp .sampler{flex:1;min-height:0;display:grid;grid-template-columns:250px minmax(0,1fr) 270px;grid-template-rows:minmax(0,1fr) 250px;
+  grid-template-areas:"harv main pads" "list ctl pads";gap:10px 14px;padding:10px 12px}
+#samp .sHarvest{grid-area:harv;display:flex;flex-direction:column;gap:6px;min-height:0}
+#samp .sList{grid-area:list;width:auto;min-height:0}
+#samp .sMain{grid-area:main;min-height:0}
+#samp .swave{flex:1;min-height:180px;cursor:text}
+#samp .sCtl{grid-area:ctl;width:auto;display:grid;grid-template-columns:minmax(220px,1fr) minmax(0,2fr);grid-auto-rows:min-content;gap:8px 20px;overflow:auto}
+#samp .sCtl > :not(.two){grid-column:1}
+#samp .sCtl > .two{grid-column:2;grid-row:1 / span 4}
+#samp .sPads{grid-area:pads;width:auto}
+#samp .padgrid{grid-template-columns:repeat(4,1fr)}
+#samp .padgrid > *{aspect-ratio:1}
+.hFilt{display:flex;gap:2px}
+.hFilt button{flex:1;border:1px solid var(--line);background:var(--panel);color:#9a9da4;font-size:11px;padding:3px 0;border-radius:5px;cursor:pointer}
+.hFilt button.on{border-color:var(--accent);color:var(--ink)}
+.hItems{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:3px}
+.hItems .hgrp{font-size:10px;letter-spacing:.08em;color:#9a9da4;margin:6px 0 1px}
+.hItem{display:flex;align-items:center;gap:6px;padding:4px 6px;border-radius:6px;border:1px solid var(--line);background:var(--panel);cursor:pointer;font-size:12px}
+.hItem:hover,.hItem.on{border-color:#5fd38a}
+.hItem .hrole{width:8px;height:8px;border-radius:2px;flex:none}
+.hItem .hlab{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.hItem .hscore{font:10px "JetBrains Mono",Menlo,monospace;color:var(--dim)}
+.hItem .btn{height:20px;padding:0 7px;font-size:11px}
+.hItem.kept{opacity:.5}
+.hItem.kept .btn{pointer-events:none}
+.slchips{display:flex;flex-wrap:wrap;gap:4px;max-width:560px;max-height:62px;overflow:auto}
+.slchips .chip{border:1px solid var(--line2);background:var(--panel2);color:var(--ink);border-radius:999px;padding:2px 9px;font-size:11px;cursor:grab}
+.slchips .chip:hover{border-color:var(--accent)}

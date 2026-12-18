@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import sys
 import logging
 import shutil
 import tempfile
@@ -16,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 import numpy as np
 import soundfile as sf
 
-from . import audio, deepsep, stems as stems_mod
+from . import audio, deepsep, labeler, library, sorter, stems as stems_mod
 from .player import Player
 from .project import Project
 from .warp import have_rubberband
@@ -67,7 +68,7 @@ def get(pid: str) -> Project:
 def status():
     from . import instsep
     return {"rubberband": have_rubberband(), "demucs": stems_mod.available(), "deeper": deepsep.available(),
-            "instruments": instsep.available(),
+            "instruments": instsep.available(), "labeler": labeler.available(),
             "player": player().status()}
 
 
@@ -249,6 +250,119 @@ def _sample_or_404(p: Project, sid: str):
 def samples(pid: str):
     p = get(pid)
     return {"samples": sorted(p.samples().values(), key=lambda s: s.get("created", 0), reverse=True), "pads": p.pads()}
+
+
+@app.get("/api/projects/{pid}/library")
+def project_library(pid: str):
+    return {"items": get(pid).library_items(), "labeler": labeler.available()}
+
+
+@app.post("/api/projects/{pid}/library")
+def add_to_library(pid: str, body: dict):
+    """Add samples / pads / stems to the library: [{kind, ref}]. A job (CLAP listens to each)."""
+    p = get(pid)
+    refs = body.get("items") or []
+    if not refs:
+        raise HTTPException(400, "Nothing to add")
+    for r in refs:
+        try:
+            p._lib_source(r["kind"], str(r["ref"])) if r["kind"] == "stem" else None
+        except (KeyError, ValueError) as e:
+            raise HTTPException(400, str(e))
+    return {"job": job(lambda progress: {"items": p.add_to_library(refs, progress)})}
+
+
+@app.patch("/api/projects/{pid}/library/{iid}")
+def library_tags(pid: str, iid: str, body: dict):
+    try:
+        with _edit_lock:
+            return get(pid).set_library_tags(iid, body.get("tags") or [])
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.delete("/api/projects/{pid}/library/{iid}")
+def library_remove(pid: str, iid: str):
+    try:
+        get(pid).remove_from_library(iid)
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    return {"ok": True}
+
+
+@app.get("/api/library")
+def library_search(q: str = "", stem: str | None = None, bpm_lo: float | None = None, bpm_hi: float | None = None,
+                   camelot: str | None = None):
+    bpm = (bpm_lo or 0, bpm_hi or 999) if bpm_lo or bpm_hi else None
+    return {"items": library.search(q, stem, bpm, camelot), "root": str(sorter.ROOT), "vocab": str(labeler.VOCAB)}
+
+
+@app.get("/api/library/vocab")
+def library_vocab():
+    """The words the smart labeler picks from (~/Razormatic/tags.txt), for tag suggestions."""
+    return {"vocab": labeler.vocabulary(), "path": str(labeler.VOCAB)}
+
+
+@app.post("/api/library/pick-folder")
+def library_pick_folder():
+    """The Mac's own folder picker (Razormatic runs on this Mac, so it can open one)."""
+    import subprocess
+    if sys.platform != "darwin":
+        raise HTTPException(400, "Type or paste the folder's path instead")
+    r = subprocess.run(["osascript", "-e", 'POSIX path of (choose folder with prompt "Import samples to the Razormatic library")'],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        return {"path": None}          # cancelled
+    return {"path": r.stdout.strip()}
+
+
+@app.post("/api/library/import")
+def library_import(body: dict):
+    """Analyze, tag and file every audio file in a folder (a job)."""
+    from . import libimport
+    path = Path(str(body.get("path") or "").strip()).expanduser()
+    if not str(path) or not path.is_dir():
+        raise HTTPException(400, f"No folder at {path}")
+    return {"job": job(lambda progress: libimport.import_folder(path, bool(body.get("recursive", True)), progress))}
+
+
+@app.patch("/api/library/items/{iid}")
+def library_item_tags(iid: str, body: dict):
+    from . import libimport
+    try:
+        with _edit_lock:
+            return libimport.set_tags(iid, body.get("tags") or [])
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.delete("/api/library/items/{iid}")
+def library_item_remove(iid: str):
+    from . import libimport
+    try:
+        libimport.remove(iid)
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    return {"ok": True}
+
+
+@app.post("/api/library/reveal")
+def library_reveal(body: dict):
+    """Show a library file (or the library folder, or tags.txt) in Finder."""
+    import subprocess
+    path = Path(body.get("path") or sorter.ROOT)
+    if body.get("vocab"):
+        labeler.vocabulary()
+        path = labeler.VOCAB
+    try:
+        path.resolve().relative_to((Path.home() / "Razormatic").resolve())
+    except ValueError:
+        raise HTTPException(400, "Not a Razormatic file")
+    if not path.exists():
+        raise HTTPException(404, "It isn't there any more")
+    if sys.platform == "darwin":
+        subprocess.run(["open", "-R", str(path)] if path.is_file() and not body.get("vocab") else ["open", str(path)], check=False)
+    return {"path": str(path)}
 
 
 @app.post("/api/projects/{pid}/harvest")

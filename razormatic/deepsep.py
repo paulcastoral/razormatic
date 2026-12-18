@@ -44,7 +44,7 @@ def _stem_of(filename: str) -> str | None:
     return m.group(1).lower() if m else None
 
 
-def run(job: str, wav: Path, out_dir: Path, progress=lambda p, m: None) -> dict[str, Path]:
+def _run(job: str, wav: Path, out_dir: Path, progress=lambda p, m: None) -> dict[str, Path]:
     """Run one job on `wav`; returns {lane name: wav file} in out_dir."""
     if job not in JOBS:
         raise ValueError(f"Unknown separation {job}")
@@ -120,3 +120,10 @@ def _child(job: str, wav: str, out_dir: str) -> None:
 
 if __name__ == "__main__":
     _child(*sys.argv[1:4])
+
+
+def run(job: str, wav: Path, out_dir: Path, progress=lambda p, m: None) -> dict[str, Path]:
+    """One heavy model at a time (see heavy.py): waits for any other split or labeling to finish."""
+    from . import heavy
+    with heavy.LOCK:
+        return _run(job, wav, out_dir, progress)

@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 
 import numpy as np
+import soundfile as sf
 
 from . import arrange, audio, stems as stems_mod
 from .analyze import analyze
@@ -19,6 +20,7 @@ from . import sampler as smp
 from . import steps as steps_mod
 from . import deepsep
 from . import harvest as harvest_mod
+from . import labeler, library, sorter
 from . import pads as pads_mod
 from . import sections as sections_mod
 from . import export as export_mod
@@ -49,6 +51,128 @@ def slug(name: str) -> str:
 def instsep_labels() -> dict:
     from .instsep import LABELS
     return LABELS
+
+
+class LibraryMixin:
+    """Add to library: a sample, a pad's slice or a whole stem, labeled by CLAP and filed in the
+    smart folder tree. Only what you add goes in (see library.py, labeler.py, sorter.py)."""
+
+    def library_items(self) -> list[dict]:
+        return library.for_project(self.id)
+
+    def _lib_source(self, kind: str, ref: str) -> dict:
+        """The audio file and metadata of the thing being added."""
+        o = self.meta["out"]
+        if kind == "stem":
+            files = self.lane_files()
+            if ref not in files:
+                raise KeyError(f"No stem {ref}")
+            return {"file": files[ref], "name": self.lane_label(ref) if ref != "mix" else "Full track",
+                    "lane": ref, "seconds": None}
+        if kind == "sample":
+            sm = self.samples().get(ref)
+            if not sm:
+                raise KeyError(f"No sample {ref}")
+            x, name, lane = self.rendered_sample(ref), sm["name"], sm.get("lane")
+            if lane == "import":
+                return {"file": self._lib_write(kind, ref, x), "name": name, "lane": lane,
+                        "seconds": round(len(x) / audio.SR, 3), **self._import_meta(sm)}
+        elif kind == "pad":
+            i = int(ref)
+            pad = self.pads()[i] if 0 <= i < 16 else None
+            if not pad:
+                raise KeyError(f"Pad {i + 1} is empty")
+            sm = self.samples()[pad["sid"]]
+            x, name, lane = self.rendered_sample(pad["sid"], pad["params"]), pad["name"], sm.get("lane")
+            if lane == "import":
+                return {"file": self._lib_write(kind, ref, x), "name": name, "lane": lane,
+                        "seconds": round(len(x) / audio.SR, 3), **self._import_meta(sm)}
+        else:
+            raise ValueError(f"Can't add a {kind} to the library")
+        return {"file": self._lib_write(kind, ref, x), "name": name, "lane": lane, "seconds": round(len(x) / audio.SR, 3)}
+
+    def _lib_write(self, kind: str, ref: str, x) -> Path:
+        # written in place each time (same file, so the library's hard link follows edits)
+        f = self.path("library", f"{kind}_{ref}.wav")
+        audio.save(f, x)
+        return f
+
+    def _import_meta(self, sm: dict) -> dict:
+        """An imported file isn't from this song: its own name, tempo and key. A loop fitted to the
+        song's tempo is at the song's tempo now; a one-shot has none."""
+        o = self.meta["out"]
+        loop = sm.get("loop") or {}
+        stretched = (sm.get("params") or {}).get("stretch")
+        bpm = (o.get("bpm") if stretched and stretched != 1 else loop.get("bpm")) if loop else None
+        key = (sm.get("key") or {}).get("camelot") if isinstance(sm.get("key"), dict) else None
+        return {"song": Path(sm.get("source") or sm["name"]).stem, "bpm": bpm, "key": key}
+
+    def add_to_library(self, refs: list[dict], progress=lambda p, m: None) -> list[dict]:
+        """refs: [{kind: sample|pad|stem, ref}]. Renders, labels (one CLAP run for all), files."""
+        o = self.meta["out"]
+        srcs = []
+        for r in refs:
+            src = self._lib_source(r["kind"], str(r["ref"]))
+            srcs.append((r["kind"], str(r["ref"]), src))
+        if labeler.available():
+            labels = labeler.label([s["file"] for _, _, s in srcs], lambda p, m: progress(0.05 + 0.85 * p, m),
+                                   stems=[sorter.stem_type(s["lane"]) for _, _, s in srcs])
+        else:
+            labels = [{"tags": [], "scores": {}} for _ in srcs]
+        progress(0.92, "Filing into the library")
+        out = []
+        for (kind, ref, src), lab in zip(srcs, labels):
+            iid = library.item_id(self.id, kind, ref)
+            old = library.get(iid)
+            lane = src["lane"]
+            imported = lane == "import"
+            tags_now = old["tags"] if old and old["tags"] != old["smart_tags"] else lab["tags"]
+            item = {"id": iid, "kind": kind, "project": self.id, "song": src.get("song", self.meta.get("name")), "ref": ref,
+                    "name": src["name"], "lane": lane,
+                    "stem_type": sorter.folder_from_tags(tags_now) if imported else sorter.stem_type(lane),
+                    "bpm": src["bpm"] if imported else o.get("bpm"),
+                    "key": src["key"] if imported else o.get("key"), "camelot": src["key"] if imported else o.get("key"),
+                    "seconds": src["seconds"] or round(sf.info(str(src["file"])).duration, 3),
+                    "smart_tags": lab["tags"], "scores": lab["scores"],
+                    # tags you've edited by hand survive a re-add; otherwise CLAP's
+                    "tags": tags_now,
+                    "file_path": str(src["file"]), "lib_path": old["lib_path"] if old else None}
+            item["lib_path"] = sorter.route(item)
+            out.append(library.put(item))
+            self._remember_tags(kind, ref, item["tags"])
+        self.save()
+        progress(1.0, "Done")
+        return out
+
+    def _remember_tags(self, kind: str, ref: str, tags: list[str]) -> None:
+        """Tags shown in the app live with the sample / pad / stem too."""
+        if kind == "sample" and ref in self.samples():
+            self.samples()[ref]["tags"] = tags
+        elif kind == "pad" and self.pads()[int(ref)]:
+            self.pads()[int(ref)]["tags"] = tags
+        elif kind == "stem":
+            self.meta.setdefault("stem_tags", {})[ref] = tags
+
+    def set_library_tags(self, iid: str, tags: list[str]) -> dict:
+        it = library.get(iid)
+        if not it or it["project"] != self.id:
+            raise KeyError("Not in the library")
+        tags = [t.strip() for t in tags if t and t.strip()]
+        it["tags"] = list(dict.fromkeys(tags))
+        if it.get("lane") == "import":             # no stem to go by: the tags say what it is
+            it["stem_type"] = sorter.folder_from_tags(it["tags"])
+        it["lib_path"] = sorter.route(it)          # the first tag is the folder: move the link
+        it = library.put(it)
+        self._remember_tags(it["kind"], it["ref"], it["tags"])
+        self.save()
+        return it
+
+    def remove_from_library(self, iid: str) -> None:
+        it = library.get(iid)
+        if not it or it["project"] != self.id:
+            raise KeyError("Not in the library")
+        sorter.unlink(it["lib_path"])
+        library.remove(iid)
 
 
 class SamplerMixin:
@@ -650,7 +774,7 @@ class EditMixin:
         return st
 
 
-class Project(SamplerMixin, StepsMixin, EditMixin):
+class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin):
     def __init__(self, folder: Path):
         self.dir = Path(folder)
         self.meta_path = self.dir / "project.json"

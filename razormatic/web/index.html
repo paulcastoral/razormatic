@@ -29,6 +29,7 @@
       <b>Drop a track here</b>
       <span>or click to choose a WAV, AIFF, FLAC or MP3</span>
     </label>
+    <button class="btn" id="libImportHome" title="Pick a folder of samples (a pack, old kits…): each file is analyzed (loop or one-shot, BPM, key), tagged by CLAP and filed into ~/Razormatic/library">Import samples to library…</button>
     <div id="engineStatus" class="engines"></div>
     <h3>Recent reworks</h3>
     <div id="projectList" class="plist"></div>
@@ -185,6 +186,7 @@
     <button class="btn mini" id="stHear" title="Hear just this lane, looped (space)">▶ Hear lane</button>
     <button class="btn mini" id="stHearAll" title="Hear the whole mix over this stretch, looped">▶ Hear all</button>
     <button class="btn mini accent" id="stKeep" title="Keep it as a sample in the tray (Enter)">⤓ To tray</button>
+    <button class="btn mini" id="stKeepLib" title="Keep it in the tray and add it to the library: CLAP tags it and it's filed in ~/Razormatic/library">＋ Library</button>
     <button class="btn mini" id="stToSampler" title="Keep it and open it in the Sampler">Open in Sampler →</button>
     <button class="btn mini" id="stClear" title="Clear the selection (Esc)">✕</button>
   </div>
@@ -197,6 +199,7 @@
 
 <!-- SAMPLER -->
 <section id="samp" class="screen hidden">
+  <datalist id="libVocabList"></datalist>
   <div class="sctx">
     <div class="lanehead dim" id="sCtxName" title="Where the sample came from in the song. Click to hear that spot.">SOURCE</div>
     <div class="canvaswrap" id="sCtxWrap"></div>
@@ -224,6 +227,7 @@
           <span id="sLen" class="mono dim"></span>
           <button class="btn sq" id="sDelete" title="Delete this sample">✕</button>
         </div>
+        <div class="row tagrow" id="sLib"></div>
         <div class="canvaswrap swave" id="sWrap"><div class="playhead" id="sHead"></div></div>
         <div class="row wrap">
           <button class="btn accent" id="sPlay">▶ Preview</button>
@@ -280,12 +284,16 @@
         <div class="dim tiny">click plays · ＋ puts the current sample on · alt-click clears</div>
         <button class="btn accent" id="sDjs" title="Write the pads to a DJS-1000 USB stick as a ready-to-load project, set up the way the pad layout says">Write to DJS stick</button>
         <button class="btn" id="sKit" title="Write a folder of 01–16 WAVs plus a Pad sheet for DJS-TSP Project Creator">Export kit folder</button>
+        <button class="btn" id="sPadsLib" title="Add every filled pad's sound to the library (tagged by CLAP, filed by stem / BPM / tag)">＋ Pads to library</button>
         <span id="sKitMsg" class="dim small"></span>
       </div>
   </div>
   <div class="mfoot">
     <span id="sStatus" class="dim">drag across the waveform to select · drag S / E or a slice marker · scroll or pinch to zoom · double-click to see it all</span>
     <div class="spacer"></div>
+    <button class="btn mini" id="libImport" title="Import a folder of samples into the library: analyzed, tagged and filed (no song needed)">Import folder…</button>
+    <button class="btn mini" id="libFolder" title="Show the library folder in Finder">Library folder</button>
+    <button class="btn mini" id="libVocab" title="Open tags.txt: the words the smart labeler chooses from. Edit freely.">Edit tag list</button>
     <button class="btn mini" id="sZoomOut" title="Zoom out">−</button>
     <button class="btn mini" id="sZoomAll" title="See the whole sample">fit</button>
     <button class="btn mini" id="sZoomIn" title="Zoom in">＋</button>
@@ -312,6 +320,12 @@
   <div class="mbox">
     <div class="mhead"><b>Sample bank</b><button class="mx" id="bkClose" title="Close (Esc)">✕</button></div>
     <div id="bkBody"></div>
+  </div>
+</div>
+<div id="libDlg" class="modal hidden">
+  <div class="mbox">
+    <div class="mhead"><b>Import samples to library</b><button class="mx" id="liClose" title="Close (Esc)">✕</button></div>
+    <div id="liBody"></div>
   </div>
 </div>
 <script src="/static/app.js"></script>

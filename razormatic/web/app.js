@@ -1104,6 +1104,7 @@ document.addEventListener("keydown", async (e) => {
   if (e.code === "Escape" && SM.open && SM.sel) { SM.sel = null; drawSampleWave(); showSel(); return; }
   if (!$("#exportDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#exportDlg").classList.add("hidden"); return; }
   if (!$("#bankDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#bankDlg").classList.add("hidden"); return; }
+  if (!$("#libDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#libDlg").classList.add("hidden"); return; }
   if (e.code === "Escape" && S.screen === "main" && S.range) { setRange(null); return; }
   if (S.project && S.screen !== "home" && !e.metaKey && !e.ctrlKey && !e.altKey && ["Digit1", "Digit2", "Digit3", "Digit4"].includes(e.code)) {
     showTab({ Digit1: "grid", Digit2: "main", Digit3: "stems", Digit4: "samp" }[e.code]).catch(alertErr); return;
@@ -2332,6 +2333,7 @@ async function openSampler(sid) {
   if (S.loaded !== S.project.id) await showMain();   // the sampler leans on the song's lanes and clips
   setScreen("samp"); steps(4);
   SM.open = true;
+  await loadLib();
   const r = await api("GET", `/api/projects/${S.project.id}/samples`);
   SM.list = r.samples; SM.pads = r.pads;
   if (sid || SM.sid || SM.list[0]) await loadSample(sid || (SM.list.some((x) => x.id === SM.sid) ? SM.sid : SM.list[0].id));
@@ -2364,7 +2366,7 @@ async function loadSample(sid) {
 function sDur() { return SM.data ? SM.data.sample.duration : 1; }
 
 function renderSampler() {
-  $("#sItems").innerHTML = SM.list.length ? SM.list.map((x) => `<button draggable="true" title="Drag onto the Samples lane" data-sid="${x.id}" class="${x.id === SM.sid ? "on" : ""}"><b>${esc(x.name)}</b><small>${esc(x.label)}</small></button>`).join("")
+  $("#sItems").innerHTML = SM.list.length ? SM.list.map((x) => `<button draggable="true" title="Drag onto the Samples lane" data-sid="${x.id}" class="${x.id === SM.sid ? "on" : ""}"><b>${libStar("sample", x.id)}${esc(x.name)}</b><small>${esc(x.label)}</small>${tagMini(libTags("sample", x.id, x.tags))}</button>`).join("")
     : `<span class="dim">Drag on a lane to select a range, then <b>Send to Sampler</b>. Or drop audio files here.</span>`;
   $$("#sItems button").forEach((b) => {
     b.onclick = () => loadSample(b.dataset.sid).catch(alertErr);
@@ -2375,6 +2377,7 @@ function renderSampler() {
   $$("#sampler .sMain, #sampler .sCtl").forEach((el) => (el.style.opacity = has ? 1 : 0.35));
   if (!has) return;
   const p = sp(), smp = SM.data.sample, pit = smp.pitch;
+  renderLibRow();
   $("#sName").value = smp.name;
   drawCtx();
   $("#sInfo").textContent = (smp.loop ? `loop · ${smp.loop.bpm} BPM${smp.loop.beats ? ` · ${smp.loop.beats} beats` : ""} · ` : "")
@@ -2713,10 +2716,11 @@ const PAD_SECTIONS = ["Core drums", "Perc & FX", "Bass & melodic", "Loops & voca
 function padTitle(pd, i) {
   if (!pd) return `Pad ${i + 1} · ${PAD_SECTIONS[i >> 2]} · empty`;
   const how = pd.mode ? `\n${pd.mode} · Quantize ${pd.quantize ? "on" : "off"} · Master Tempo ${pd.master_tempo ? "on" : "off"}${pd.choke ? ` · choke group ${pd.choke}` : ""}` : "";
-  return `Pad ${i + 1} · ${pd.name}${pd.role ? ` (${PAD_ROLE[pd.role] || pd.role})` : ""}${how}`;
+  const lib = libOf("pad", String(i)), tags = lib ? lib.tags : pd.tags;
+  return `Pad ${i + 1} · ${pd.name}${pd.role ? ` (${PAD_ROLE[pd.role] || pd.role})` : ""}${how}${tags && tags.length ? `\ntags: ${tags.join(", ")}` : ""}${lib ? "\n★ in the library" : ""}`;
 }
 function renderPads() {
-  $("#sPadGrid").innerHTML = SM.pads.map((pd, i) => `<div class="pad${pd ? " full" : ""} sec${i >> 2}" data-i="${i}" title="${esc(padTitle(pd, i))}">${i + 1}${pd && pd.role ? `<em>${PAD_ROLE[pd.role] || ""}</em>` : ""}${pd && pd.choke ? `<i title="choke group ${pd.choke}">⊘</i>` : ""}<button class="add" data-add="${i}" title="Put the current sample on pad ${i + 1}">＋</button></div>`).join("");
+  $("#sPadGrid").innerHTML = SM.pads.map((pd, i) => `<div class="pad${pd ? " full" : ""} sec${i >> 2}" data-i="${i}" title="${esc(padTitle(pd, i))}">${i + 1}${pd && pd.role ? `<em>${PAD_ROLE[pd.role] || ""}</em>` : ""}${pd && pd.choke ? `<i title="choke group ${pd.choke}">⊘</i>` : ""}${pd && libOf("pad", String(i)) ? `<b class="padlib">★</b>` : ""}<button class="add" data-add="${i}" title="Put the current sample on pad ${i + 1}">＋</button></div>`).join("");
   $$(".pad").forEach((el) => (el.onclick = (e) => {
     const i = +el.dataset.i;
     if (e.target.dataset.add !== undefined) return;
@@ -3036,6 +3040,7 @@ async function openStems() {
   if (S.loaded !== S.project.id) await showMain();
   setScreen("stems"); steps(4);
   await P.load("mix");
+  await loadLib();
   buildStemRows();
   await loadTray();
   requestAnimationFrame(drawStems);
@@ -3047,6 +3052,8 @@ function buildStemRows() {
     return `<div class="strow${child ? " child" : ""}" data-lane="${esc(n)}">
       <div class="sthead"><span class="sw" style="background:${laneColor(n)}"></span><span class="nm" title="${esc(laneLabelOf(n))}">${esc(child ? stemName(n.split(".")[1]) : laneTitle(n))}</span>
         ${DEEPER[n] && !(S.project.out.split || {})[n] && S.status && (n === "other" ? S.status.instruments : S.status.deeper) ? `<button class="ms deep" title="Split deeper: ${esc(DEEPER[n])}">⇣</button>` : ""}
+        ${libOf("stem", n) ? `<button class="ms lib in" title="In the library: ${esc(libOf("stem", n).tags.join(", ") || "no tags")}. Click to show it in Finder.">★</button>`
+          : `<button class="ms lib" title="Add this whole stem to the library (CLAP tags it)">＋</button>`}
         ${has ? `<button class="ms mute" title="Mute">M</button><button class="ms solo" title="Solo">S</button>` : `<span class="dim tiny">whole song</span>`}</div>
       <div class="canvaswrap"></div></div>`;
   }).join("");
@@ -3056,6 +3063,12 @@ function buildStemRows() {
       row.querySelector(".mute").onclick = () => { st.mute = !st.mute; P.lane(n, st); stemStates(); };
       row.querySelector(".solo").onclick = () => { st.solo = !st.solo; P.lane(n, st); stemStates(); };
     }
+    const lb = row.querySelector(".lib");
+    if (lb) lb.onclick = () => {
+      const it = libOf("stem", n);
+      if (it) api("POST", "/api/library/reveal", { path: it.lib_path }).catch(alertErr);
+      else addToLib([{ kind: "stem", ref: n }], `the ${laneLabelOf(n)} stem`).catch(alertErr);
+    };
     const deep = row.querySelector(".deep");
     if (deep) deep.onclick = () => splitDeeper(n).then(openStems).catch(alertErr);
     attachStemDrag(row.querySelector(".canvaswrap"), n);
@@ -3178,10 +3191,11 @@ async function keepSel(open) {
   stopHearing();
   const res = await api("POST", `/api/projects/${S.project.id}/samples`, { lane: sel.lane, t0: sel.t0, t1: sel.t1 });
   STM.fresh.add(res.sample.id);
-  if (open) { SM.sid = res.sample.id; return openSampler(res.sample.id); }
+  if (open) { SM.sid = res.sample.id; await openSampler(res.sample.id); return res.sample; }
   await loadTray();
   drawStems();
   flash(`Kept ${res.sample.name}`);
+  return res.sample;
 }
 async function loadTray() {
   const r = await api("GET", `/api/projects/${S.project.id}/samples`);
@@ -3189,7 +3203,7 @@ async function loadTray() {
   const box = $("#stTrayItems");
   $("#stTrayHint").classList.toggle("hidden", r.samples.length > 3);
   box.innerHTML = r.samples.map((x) => `<button class="tchip${STM.fresh.has(x.id) ? " new" : ""}" data-sid="${x.id}" title="${esc(x.label)} · click plays · double-click opens in the Sampler">
-    <i style="background:${laneColor(x.lane === "import" ? "samples" : x.lane || "samples")}"></i><b>${esc(x.name)}</b><small>${esc(x.label)}</small></button>`).join("");
+    <i style="background:${laneColor(x.lane === "import" ? "samples" : x.lane || "samples")}"></i><b>${libStar("sample", x.id)}${esc(x.name)}</b><small>${esc(libTags("sample", x.id, x.tags).slice(0, 3).join(" · ") || x.label)}</small></button>`).join("");
   $$("#stTrayItems .tchip").forEach((b) => {
     b.onclick = () => trayPlay(b.dataset.sid).catch(alertErr);
     b.ondblclick = () => openSampler(b.dataset.sid).catch(alertErr);
@@ -3237,5 +3251,139 @@ tray.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("te
 tray.addEventListener("dragleave", () => tray.classList.remove("drop"));
 tray.addEventListener("drop", (e) => { e.preventDefault(); tray.classList.remove("drop"); keepSel(false).catch(alertErr); });
 window.addEventListener("resize", () => { if (S.screen === "stems") drawStems(); });
+
+// ------------------------------------------------------------ library: add on demand, smart tags
+// Nothing goes in by itself: a sample, the pads or a stem is added when you ask, CLAP tags it,
+// and it's hard-linked into ~/Razormatic/library/<Stem>/<BPM range>/<Tag>/.
+const LIB = { byKey: {}, project: null, labeler: true };
+const libKey = (kind, ref) => `${kind}:${ref}`;
+const libOf = (kind, ref) => LIB.byKey[libKey(kind, ref)];
+function libTags(kind, ref, fallback) { const it = libOf(kind, ref); return it ? it.tags : fallback || []; }
+const libStar = (kind, ref) => (libOf(kind, ref) ? `<span class="libstar" title="In the library">★</span>` : "");
+const tagMini = (tags) => (tags && tags.length ? `<span class="tagmini">${tags.slice(0, 3).map(esc).join(" · ")}</span>` : "");
+async function loadLib(force) {
+  if (!S.project || (!force && LIB.project === S.project.id)) return;
+  const r = await api("GET", `/api/projects/${S.project.id}/library`);
+  LIB.project = S.project.id; LIB.labeler = r.labeler; LIB.byKey = {};
+  if (!LIB.vocab) api("GET", "/api/library/vocab").then((v) => {
+    LIB.vocab = Object.values(v.vocab).flat();
+    $("#libVocabList").innerHTML = LIB.vocab.map((t) => `<option value="${esc(t)}">`).join("");
+  }).catch(() => {});
+  for (const it of r.items) LIB.byKey[libKey(it.kind, it.ref)] = it;
+}
+async function addToLib(refs, what) {
+  if (!refs.length) return;
+  const { job } = await api("POST", `/api/projects/${S.project.id}/library`, { items: refs });
+  const r = await runJob(job, LIB.labeler ? `Tagging ${what} and adding to the library` : `Adding ${what} to the library`);
+  for (const it of r.items) LIB.byKey[libKey(it.kind, it.ref)] = it;
+  libChanged();
+  const tags = r.items.length === 1 ? r.items[0].tags : null;
+  flash(r.items.length === 1 ? `In the library${tags.length ? `: ${tags.join(", ")}` : ""}` : `${r.items.length} added to the library`);
+  return r.items;
+}
+async function setLibTags(it, tags) {
+  const r = await api("PATCH", `/api/projects/${S.project.id}/library/${encodeURIComponent(it.id)}`, { tags });
+  LIB.byKey[libKey(r.kind, r.ref)] = r;
+  libChanged();
+}
+async function removeFromLib(it) {
+  await api("DELETE", `/api/projects/${S.project.id}/library/${encodeURIComponent(it.id)}`);
+  delete LIB.byKey[libKey(it.kind, it.ref)];
+  libChanged();
+  flash("Removed from the library (the sample itself stays)");
+}
+function libChanged() {
+  if (SM.open) { renderSampler(); }
+  if (S.screen === "stems") { buildStemRows(); loadTray().catch(() => {}); drawStems(); }
+}
+// the row under the sample's name: library state and its tags (click × to drop one, type to add)
+function renderLibRow() {
+  const box = $("#sLib"), it = SM.data && libOf("sample", SM.sid);
+  if (!SM.data) { box.innerHTML = ""; return; }
+  if (!it) {
+    box.innerHTML = `<button class="btn mini" id="libAdd" title="${LIB.labeler ? "CLAP listens and tags it, then it's filed in ~/Razormatic/library by stem, BPM range and tag" : "Files it in ~/Razormatic/library (install transformers for smart tags)"}">＋ Add to library</button>
+      <span class="dim tiny">not in the library</span>`;
+    $("#libAdd").onclick = () => addToLib([{ kind: "sample", ref: SM.sid }], "the sample").catch(alertErr);
+    return;
+  }
+  box.innerHTML = `<span class="libstar" title="${esc(it.lib_path)}">★</span>
+    ${it.tags.map((t, i) => `<span class="tagchip${i === 0 ? " first" : ""}" title="${i === 0 ? "The first tag is the folder it's filed under" : ""}${it.scores[t] ? ` · CLAP ${Math.round(it.scores[t] * 100)}%` : " · yours"}">${esc(t)}<button data-x="${i}" title="Remove this tag">×</button></span>`).join("")}
+    <input id="libTagIn" class="tagin" placeholder="${it.tags.length ? "+ tag" : "add a tag"}" list="libVocabList" spellcheck="false">
+    <div class="spacer"></div>
+    <button class="btn mini" id="libReveal" title="Show it in Finder">Show</button>
+    <button class="btn mini" id="libRetag" title="Let CLAP listen again (keeps tags you've edited)">Re-tag</button>
+    <button class="btn mini" id="libRemove" title="Take it out of the library (the sample stays here)">Remove</button>`;
+  box.querySelectorAll("[data-x]").forEach((b) => (b.onclick = () => setLibTags(it, it.tags.filter((_, i) => i !== +b.dataset.x)).catch(alertErr)));
+  const inp = $("#libTagIn");
+  inp.onkeydown = (e) => {
+    if (e.key === "Enter" && inp.value.trim()) { e.preventDefault(); setLibTags(it, [...it.tags, inp.value.trim()]).catch(alertErr); }
+    e.stopPropagation();
+  };
+  $("#libReveal").onclick = () => api("POST", "/api/library/reveal", { path: it.lib_path }).catch(alertErr);
+  $("#libRetag").onclick = () => addToLib([{ kind: "sample", ref: SM.sid }], "the sample").catch(alertErr);
+  $("#libRemove").onclick = () => removeFromLib(it).catch(alertErr);
+}
+$("#sPadsLib").onclick = () => {
+  const refs = SM.pads.map((p, i) => (p ? { kind: "pad", ref: String(i) } : null)).filter(Boolean);
+  if (!refs.length) return flash("All 16 pads are empty");
+  addToLib(refs, `${refs.length} pads`).catch(alertErr);
+};
+$("#libFolder").onclick = () => api("POST", "/api/library/reveal", {}).catch(alertErr);
+$("#libVocab").onclick = () => api("POST", "/api/library/reveal", { vocab: true }).then((r) => flash(`Tag list: ${r.path}`)).catch(alertErr);
+$("#stKeepLib").onclick = async () => {
+  const sel = STM.sel;
+  if (!sel) return;
+  const kept = await keepSel(false);
+  if (kept) await addToLib([{ kind: "sample", ref: kept.id }], "the sample");
+};
+
+// ------------------------------------------------------------ import a folder of samples into the library
+async function openLibImport() {
+  const dlg = $("#libDlg"), body = $("#liBody");
+  const close = () => dlg.classList.add("hidden");
+  $("#liClose").onclick = close;
+  const ask = (path = "", err = "") => {
+    body.innerHTML = `
+      <div class="dim" style="margin-bottom:8px">Every audio file in the folder and its subfolders is analyzed (loop or one-shot, BPM, key), tagged by CLAP and hard-linked into the library by what it is, its tempo and its first tag. Files already in the library are skipped.</div>
+      <div class="xrow"><input id="liPath" type="text" placeholder="/Users/you/Music/Samples/Disco Pack" value="${esc(path)}" style="flex:1" spellcheck="false">
+        <button class="btn" id="liPick" title="Choose the folder in Finder">Choose…</button></div>
+      <label class="check"><input type="checkbox" id="liSub" checked> include subfolders</label>
+      ${err ? `<div class="err" style="margin-top:6px">${esc(err)}</div>` : ""}
+      <div class="xfoot"><div class="spacer"></div><button class="btn accent xgo" id="liGo" ${path ? "" : "disabled"}>Import</button></div>`;
+    const inp = $("#liPath");
+    inp.oninput = () => ($("#liGo").disabled = !inp.value.trim());
+    inp.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter" && inp.value.trim()) $("#liGo").click(); };
+    $("#liPick").onclick = async () => {
+      try {
+        const r = await api("POST", "/api/library/pick-folder");
+        if (r.path) { inp.value = r.path; $("#liGo").disabled = false; }
+      } catch (e) { flash(e.message); }
+    };
+    $("#liGo").onclick = () => run(inp.value.trim(), $("#liSub").checked);
+    inp.focus();
+  };
+  const run = async (path, recursive) => {
+    let r;
+    try {
+      const { job } = await api("POST", "/api/library/import", { path, recursive });
+      dlg.classList.add("hidden");
+      r = await runJob(job, "Importing samples to the library");
+    } catch (e) { dlg.classList.remove("hidden"); return ask(path, e.message); }
+    dlg.classList.remove("hidden");
+    const folders = Object.entries(r.folders);
+    body.innerHTML = `
+      <div class="libsum"><b>${r.added}</b> added${r.loops ? ` (${r.loops} loops)` : ""}${r.skipped ? ` · ${r.skipped} skipped (already in the library, or a duplicate)` : ""}${r.failed.length ? ` · ${r.failed.length} couldn't be read` : ""} · from ${r.found} files</div>
+      <div class="bklist">${folders.map(([f, n]) => `<div class="bkrow"><span>${esc(f)}</span><em class="dim">${n}</em></div>`).join("")}
+        ${r.failed.map((f) => `<div class="bkrow err"><span>${esc(f.file)}</span><em>${esc(f.why)}</em></div>`).join("")}</div>
+      <div class="xfoot"><span class="mono dim">${esc(r.root)}</span><div class="spacer"></div>
+        <button class="btn" id="liMore">Import another…</button><button class="btn accent" id="liShow">Show in Finder</button></div>`;
+    $("#liShow").onclick = () => api("POST", "/api/library/reveal", {}).catch(alertErr);
+    $("#liMore").onclick = () => ask();
+  };
+  dlg.classList.remove("hidden");
+  ask();
+}
+$("#libImportHome").onclick = () => openLibImport().catch(alertErr);
+$("#libImport").onclick = () => openLibImport().catch(alertErr);
 
 showHome().catch(alertErr);

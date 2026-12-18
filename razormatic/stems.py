@@ -29,7 +29,7 @@ def available() -> bool:
         return False
 
 
-def separate(wav: Path, out_dir: Path, progress=lambda p, m: None, quality: str = "fast") -> dict[str, Path]:
+def _separate(wav: Path, out_dir: Path, progress=lambda p, m: None, quality: str = "fast") -> dict[str, Path]:
     """Split `wav` into stem WAVs (drums / bass / vocals / other, plus guitar / piano for "six") in `out_dir`."""
     if quality == "inst":
         from . import instsep
@@ -77,3 +77,10 @@ def separate(wav: Path, out_dir: Path, progress=lambda p, m: None, quality: str 
             return files
         log.warning("demucs on %s failed: %s", dev, last)
     raise RuntimeError(f"Stem split failed: {last}")
+
+
+def separate(wav: Path, out_dir: Path, progress=lambda p, m: None, quality: str = "fast") -> dict[str, Path]:
+    """One heavy model at a time (see heavy.py): waits for any other split or labeling to finish."""
+    from . import heavy
+    with heavy.LOCK:
+        return _separate(wav, out_dir, progress, quality)

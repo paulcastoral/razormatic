@@ -420,3 +420,20 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 .sttrayitems .tchip b{font-weight:600;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .sttrayitems .tchip small{color:var(--dim);font-size:10px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .sttrayitems .tchip i{display:block;height:3px;border-radius:2px}
+
+/* library: stars, tag chips */
+.libstar{color:#ffd25a;margin-right:4px;font-size:11px}
+.tagmini{display:block;font-size:10px;color:#c4a2ff;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.tagrow{gap:5px;min-height:24px;align-items:center;flex-wrap:wrap}
+.tagchip{display:inline-flex;align-items:center;gap:3px;padding:1px 4px 1px 8px;border-radius:999px;background:rgba(196,162,255,.14);border:1px solid rgba(196,162,255,.35);font-size:11px;color:var(--ink)}
+.tagchip.first{border-color:#c4a2ff;background:rgba(196,162,255,.26)}
+.tagchip button{border:0;background:transparent;color:var(--dim);cursor:pointer;font-size:12px;padding:0 3px;line-height:1}
+.tagchip button:hover{color:var(--ink)}
+.tagin{width:90px;background:transparent;border:1px dashed var(--line2);border-radius:999px;color:var(--ink);font-size:11px;padding:2px 8px}
+.tagin:focus{outline:none;border-color:#c4a2ff;width:140px}
+.strow .ms.lib{font-size:11px}
+.strow .ms.lib.in{color:#ffd25a}
+.pad .padlib{position:absolute;right:4px;bottom:3px;color:#ffd25a;font-size:10px;font-weight:400}
+#libImportHome{align-self:flex-start;margin:4px 0 2px}
+.libsum{margin-bottom:8px}
+.bkrow.err em{color:#ff8a7a}

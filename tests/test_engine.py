@@ -645,3 +645,107 @@ def test_instrument_split_lanes_add_up(tmp_path, monkeypatch):
     # everything that was kept, plus what was dropped, is the input: here, kept + drums
     total = sum(sf.read(str(f))[0] for f in files.values())
     assert total.shape == x.shape
+
+
+def test_library_add_retag_remove(tmp_path, monkeypatch):
+    """Add to library: only what's asked, hard-linked into Stem/BPM range/Tag, re-tag moves it, remove unlinks."""
+    import os
+    from razormatic import labeler, library, sorter
+    monkeypatch.setattr(library, "DB", tmp_path / "library.db")
+    monkeypatch.setattr(sorter, "ROOT", tmp_path / "library")
+    monkeypatch.setattr(labeler, "available", lambda: True)
+    monkeypatch.setattr(labeler, "label", lambda paths, progress=None: [{"tags": ["drum break", "funky"], "scores": {"drum break": 0.6}} for _ in paths])
+    src = tmp_path / "proj" / "stems" / "drums.wav"
+    src.parent.mkdir(parents=True)
+    import soundfile as sf
+    sf.write(src, np.zeros((4410, 2), np.float32), 44100)
+    item = {"id": library.item_id("p1", "stem", "drums"), "kind": "stem", "project": "p1",
+            "song": "Cerrone - You Are The One (Official Music Video)", "ref": "drums", "name": "Drums",
+            "stem_type": sorter.stem_type("drums"), "lane": "drums", "bpm": 124.6, "key": "8A", "camelot": "8A",
+            "seconds": 0.1, "smart_tags": ["drum break", "funky"], "tags": ["drum break", "funky"], "scores": {},
+            "file_path": str(src), "lib_path": None}
+    item["lib_path"] = sorter.route(item)
+    library.put(item)
+    p = Path(item["lib_path"])
+    assert p.relative_to(sorter.ROOT).parts[:3] == ("Drums", "120-129", "drum break")
+    assert p.name == "cerrone-you-are-the-one_drums_125bpm_8A.wav"
+    assert os.stat(p).st_ino == os.stat(src).st_ino                       # a hard link, no copy
+    assert [x["id"] for x in library.search("funky")] == [item["id"]]
+    assert library.search("horn") == []
+    item["tags"] = ["percussion loop"]
+    item["lib_path"] = sorter.route(item)
+    library.put(item)
+    assert not p.exists() and Path(item["lib_path"]).parent.name == "percussion loop"
+    assert sorter.stem_type("other.horns") == "Horns" and sorter.stem_type("drums.kick") == "Drums"
+    sorter.unlink(item["lib_path"])
+    library.remove(item["id"])
+    assert src.exists() and not (sorter.ROOT / "Drums").exists()           # the project's file stays, empty folders go
+    # the vocabulary file: groups and comma lists
+    monkeypatch.setattr(labeler, "VOCAB", tmp_path / "tags.txt")
+    v = labeler.vocabulary()
+    assert "kick" in v["sound"] and "funky" in v["feel"]
+    assert labeler.pick({"sound": {"kick": 0.5, "snare": 0.4, "clap": 0.1}, "feel": {"dark": 0.1, "funky": 0.12}})["tags"] == ["kick", "snare"]
+
+
+def test_labeler_keeps_sound_tags_to_the_stem():
+    from razormatic import labeler
+    tags = ["kick", "hi-hat", "toms", "marimba", "bassline", "lead vocal", "vibraphone", "horn stab"]
+    assert labeler.fits(tags, "Drums") == ["kick", "hi-hat", "toms"]
+    assert labeler.fits(tags, "Bass") == ["bassline"]
+    assert labeler.fits(tags, "Vocals") == ["lead vocal"]
+    assert labeler.fits(tags, "Horns") == ["marimba", "vibraphone", "horn stab"]
+    assert labeler.fits(tags, "Full mix") == tags
+    assert labeler.fits(["kick"], "Bass") == ["kick"]          # nothing fits: don't leave CLAP with nothing
+
+
+def test_imported_samples_file_by_their_own_sound():
+    """An imported file has no stem: its folder comes from its tags, falling back to Imported."""
+    from razormatic import sorter
+    assert sorter.folder_from_tags(["kick", "funky"]) == "Drums"
+    assert sorter.folder_from_tags(["slap bass"]) == "Bass"
+    assert sorter.folder_from_tags(["horn stab", "funky"]) == "Horns"
+    assert sorter.folder_from_tags(["electric piano"]) == "Keys"
+    assert sorter.folder_from_tags(["vocal chop"]) == "Vocals"
+    assert sorter.folder_from_tags(["funky"]) == "Imported"
+    assert sorter.bpm_range(None) == "No BPM"
+
+
+def test_import_folder_to_library(tmp_path, monkeypatch):
+    """A pack folder: one-shots and loops analyzed, named hints narrow the tags, duplicates and repeats skipped."""
+    import os
+    import shutil
+    import soundfile as sf
+    from razormatic import labeler, libimport, library, sorter
+    monkeypatch.setattr(library, "DB", tmp_path / "library.db")
+    monkeypatch.setattr(sorter, "ROOT", tmp_path / "library")
+    monkeypatch.setattr(labeler, "available", lambda: True)
+    asked = []
+
+    def fake_label(paths, progress=None, stems=None):
+        asked.extend(stems or [])
+        return [{"tags": ["kick"] if "Kick" in str(p) else ["bassline", "funky"], "scores": {}} for p in paths]
+    monkeypatch.setattr(labeler, "label", fake_label)
+    sr = 44100
+    pack = tmp_path / "Disco Pack" / "Drums"
+    pack.mkdir(parents=True)
+    t = np.arange(int(0.4 * sr)) / sr
+    kick = (np.sin(2 * np.pi * 50 * t) * np.exp(-t * 9)).astype(np.float32)
+    sf.write(pack / "DP_Kick_01.wav", kick, sr)
+    shutil.copy(pack / "DP_Kick_01.wav", pack / "kick copy.wav")
+    tt = np.arange(int(8 * 60 / 118 * sr)) / sr
+    sf.write(tmp_path / "Disco Pack" / "Funk_Bass_118bpm.wav", (0.3 * np.sin(2 * np.pi * 55 * tt)).astype(np.float32), sr)
+    (tmp_path / "Disco Pack" / "broken.wav").write_bytes(b"RIFF0000WAVEjunk")
+    r = libimport.import_folder(tmp_path / "Disco Pack")
+    assert r["found"] == 4 and r["added"] == 2 and r["skipped"] == 1 and len(r["failed"]) == 1
+    by = {it["name"]: it for it in r["items"]}
+    kick_item, bass = by["DP_Kick_01"], by["Funk_Bass_118bpm"]
+    assert kick_item["bpm"] is None and Path(kick_item["lib_path"]).relative_to(sorter.ROOT).parts[:3] == ("Drums", "No BPM", "kick")
+    assert abs(bass["bpm"] - 118) < 0.5 and bass["stem_type"] == "Bass"
+    assert Path(bass["lib_path"]).name == "disco-pack_funk-bass_118bpm.wav" or Path(bass["lib_path"]).name.startswith("disco-pack_funk-bass_118bpm")
+    assert os.stat(kick_item["lib_path"]).st_ino == os.stat(kick_item["file_path"]).st_ino
+    assert "Drums" in asked                       # the name "Kick" kept CLAP to drum words
+    assert libimport.import_folder(tmp_path / "Disco Pack")["added"] == 0          # second time: nothing new
+    it = libimport.set_tags(kick_item["id"], ["snare"])
+    assert Path(it["lib_path"]).parent.name == "snare"
+    libimport.remove(it["id"])
+    assert (pack / "DP_Kick_01.wav").exists() and library.get(it["id"]) is None

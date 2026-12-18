@@ -98,7 +98,7 @@ def why_refused(msg: str) -> str:
     return PENDING
 
 
-def run(wav: Path, out_dir: Path, progress=lambda p, m: None, drop: tuple = ()) -> dict[str, Path]:
+def _run(wav: Path, out_dir: Path, progress=lambda p, m: None, drop: tuple = ()) -> dict[str, Path]:
     """Split `wav`; returns {lane name: wav} in out_dir. `drop`: lanes not to keep (e.g. drums / bass /
     vocals when splitting the "other" stem, where they'd only be bleed)."""
     if not available():
@@ -188,3 +188,10 @@ def _worker(ck: str, wav: str, out_dir: str, drop: str) -> None:
 
 if __name__ == "__main__":
     _worker(*sys.argv[1:5])
+
+
+def run(wav: Path, out_dir: Path, progress=lambda p, m: None, drop: tuple = ()) -> dict[str, Path]:
+    """One heavy model at a time (see heavy.py): waits for any other split or labeling to finish."""
+    from . import heavy
+    with heavy.LOCK:
+        return _run(wav, out_dir, progress, drop)

@@ -30,6 +30,26 @@ gated (CC-BY-NC 4.0, non-commercial), so once:
 The first split then downloads `deformer_m.pt` (a few hundred MB) into `~/Razormatic/models`. Or drop
 the file there yourself. `RAZORMATIC_DEFORMER=s` uses the smaller, faster model.
 
+## Library
+
+Nothing is filed on its own. Hit **＋ Add to library** on a sample (Sampler), **＋ Pads to library**,
+**＋** on a stem row (Stems tab), or **＋ Library** on a selection, and only that goes in:
+
+- **Smart tags.** LAION-CLAP (`laion/larger_clap_music_and_speech`, about 800 MB, downloaded once)
+  listens and picks tags from `~/Razormatic/tags.txt` (**Edit tag list**): one each for what it is,
+  how it feels and how it's recorded. Sound tags are kept to ones that fit the stem (bass words
+  for the bass). It runs one sound at a time after any stem split, on the M2's GPU. Edit tags by
+  hand under the sample's name. The first tag is the folder.
+- **Index.** `~/Razormatic/library.db` (SQLite): song, BPM, key / Camelot, stem, tags and where
+  the file lives.
+- **Import a folder.** **Import samples to library…** (Home, or **Import folder…** in the
+  Sampler) takes a pack or an old kit folder: each file is checked for loop or one-shot, BPM and
+  key, tagged (a file named "…Kick…" only gets drum words) and filed. Duplicates and files
+  already in the library are skipped; the files are linked as they are, in their own format.
+- **Folders.** Hard links into `~/Razormatic/library/<Stem>/<BPM range>/<Tag>/`, named
+  `song_name_124bpm_8A.wav`. No extra disk space. Re-tagging moves the link, and **Remove**
+  deletes only the link.
+
 ## Using it
 
 1. **Load:** drop a WAV, AIFF, FLAC or MP3 on the home screen.

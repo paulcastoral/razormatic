@@ -3568,4 +3568,23 @@ document.addEventListener("click", (e) => { if (!e.target.closest(".outwrap")) $
 refreshOutput();
 setInterval(refreshOutput, 4000);     // headphones in / out: the name follows
 
+// ------------------------------------------------------------ where the instrument split runs
+async function loadInstWhere() {
+  try {
+    const st = await api("GET", "/api/settings");
+    $$("#instOn button").forEach((b) => b.classList.toggle("on", b.dataset.on === st.instruments_on));
+    const why = $("#instWhy");
+    if (st.instruments_on === "cloud") {
+      why.textContent = st.cloud_ready ? `Modal ${st.cloud_gpu} · a few cents a song` : st.cloud_why;
+      why.classList.toggle("err", !st.cloud_ready);
+    } else { why.textContent = "free, slow on long songs"; why.classList.remove("err"); }
+    return st;
+  } catch (e) { return null; }
+}
+$$("#instOn button").forEach((b) => (b.onclick = async () => {
+  await api("PATCH", "/api/settings", { instruments_on: b.dataset.on }).catch(alertErr);
+  await loadInstWhere();
+}));
+loadInstWhere();
+
 showHome().catch(alertErr);

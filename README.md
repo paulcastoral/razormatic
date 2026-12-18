@@ -29,6 +29,13 @@ M2 (a time-left estimate shows while it runs). It's best kept for the songs wher
 horns or strings on their own. `RAZORMATIC_DEFORMER=m` uses the bigger model (a little cleaner,
 about 3x slower).
 
+**Run on: Cloud GPU.** In the Grid tab, under STEMS, switch **Run on** to **Cloud GPU** and the
+split runs on a rented GPU (Modal, an L40S): a whole song in a few minutes for a few cents, and
+the Mac stays free. It uses your Modal sign-in (`uv run modal setup` if it says you aren't). The
+first cloud split sets up Razormatic's app on Modal, which takes a few minutes once.
+`RAZORMATIC_MODAL_GPU` picks another GPU (A10G, L4, A100, H100). Split deeper on Other follows the
+same switch.
+
 ## Library
 
 Nothing is filed on its own. Hit **＋ Add to library** on a sample (Sampler), **＋ Pads to library**,

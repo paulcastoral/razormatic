@@ -31,6 +31,8 @@ dependencies = [
     "transformers>=4.45,<5",
     # its own window instead of a browser tab (razormatic app --browser still works)
     "pywebview>=5.0; sys_platform == 'darwin'",
+    # the instrument split on a rented GPU (optional; needs `modal setup` once)
+    "modal>=1.0",
 ]
 
 [project.optional-dependencies]

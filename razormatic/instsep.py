@@ -163,6 +163,36 @@ def _run(wav: Path, out_dir: Path, progress=lambda p, m: None, drop: tuple = ())
     return {k: Path(v) for k, v in result.items()}
 
 
+def write_stems(x, sr: int, stems: dict, out_dir: Path, drop) -> dict:
+    """DeFormer's slots -> our lane files: silent ones dropped, the rest as "other".
+    x: the input [n, 2]; stems: {slot: [n, 2]} at the same rate (from this Mac or the cloud)."""
+    import numpy as np
+    import soundfile as sf
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dropped = set(filter(None, drop.split(","))) if isinstance(drop, str) else set(drop or ())
+    ref = float(np.sqrt(np.mean(x ** 2))) + 1e-9
+    db = lambda a: 20 * np.log10(float(np.sqrt(np.mean(a ** 2))) / ref + 1e-12)
+    files, total_sum = {}, np.zeros_like(x)
+    for slot, lane in LANES.items():
+        if slot not in stems:
+            continue
+        y = np.asarray(stems[slot], dtype=np.float32)[: len(x)]
+        if len(y) < len(x):
+            y = np.pad(y, ((0, len(x) - len(y)), (0, 0)))
+        total_sum += y
+        if lane in dropped or db(y) < SILENT_DB:
+            continue
+        f = out_dir / f"{lane}.wav"
+        sf.write(str(f), y, sr, subtype="FLOAT")
+        files[lane] = f
+    rest = x - total_sum
+    if "other" not in dropped and db(rest) > OTHER_DB:
+        f = out_dir / "other.wav"
+        sf.write(str(f), rest.astype(np.float32), sr, subtype="FLOAT")
+        files["other"] = f
+    return files
+
+
 # ------------------------------------------------------------ the worker process
 ROW_BUDGET = 384 << 20       # bytes of a layer's widest temporary at once
 
@@ -289,26 +319,8 @@ def _worker(ck: str, wav: str, out_dir: str, drop: str) -> None:
     if out is None:
         raise SystemExit(f"DeFormer failed: {err}")
     say(0.98, "Writing instrument stems")
-    dropped = set(filter(None, drop.split(",")))
-    ref = float(np.sqrt(np.mean(x ** 2))) + 1e-9
-    db = lambda a: 20 * np.log10(float(np.sqrt(np.mean(a ** 2))) / ref + 1e-12)
-    files, total_sum = {}, np.zeros_like(x)
-    for slot, lane in LANES.items():
-        if slot not in out:
-            continue
-        y = out[slot].numpy().T.astype(np.float32)
-        total_sum += y
-        if lane in dropped or db(y) < SILENT_DB:
-            continue
-        f = Path(out_dir) / f"{lane}.wav"
-        sf.write(str(f), y, sr, subtype="FLOAT")
-        files[lane] = str(f)
-    rest = x - total_sum
-    if "other" not in dropped and db(rest) > OTHER_DB:
-        f = Path(out_dir) / "other.wav"
-        sf.write(str(f), rest.astype(np.float32), sr, subtype="FLOAT")
-        files["other"] = str(f)
-    print("RESULT " + json.dumps(files), flush=True)
+    files = write_stems(x, sr, {slot: out[slot].numpy().T for slot in out}, Path(out_dir), drop)
+    print("RESULT " + json.dumps({k: str(v) for k, v in files.items()}), flush=True)
 
 
 if __name__ == "__main__":
@@ -316,7 +328,12 @@ if __name__ == "__main__":
 
 
 def run(wav: Path, out_dir: Path, progress=lambda p, m: None, drop: tuple = ()) -> dict[str, Path]:
-    """One heavy model at a time (see heavy.py): waits for any other split or labeling to finish."""
+    """On the cloud GPU if that's the setting (Modal), else on this Mac, one heavy model at a
+    time (see heavy.py): waits for any other split or labeling to finish."""
+    from . import settings
+    if settings.get("instruments_on") == "cloud":
+        from . import cloudsep
+        return cloudsep.run(wav, out_dir, progress, drop)
     from . import heavy
     with heavy.LOCK:
         return _run(wav, out_dir, progress, drop)

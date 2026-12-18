@@ -68,7 +68,7 @@ def get(pid: str) -> Project:
 def status():
     from . import instsep
     return {"rubberband": have_rubberband(), "demucs": stems_mod.available(), "deeper": deepsep.available(),
-            "instruments": instsep.available(), "labeler": labeler.available(),
+            "instruments": instsep.available() or _cloud_on(), "labeler": labeler.available(),
             "player": player().status()}
 
 
@@ -295,6 +295,27 @@ def library_search(q: str = "", stem: str | None = None, bpm_lo: float | None = 
                    camelot: str | None = None):
     bpm = (bpm_lo or 0, bpm_hi or 999) if bpm_lo or bpm_hi else None
     return {"items": library.search(q, stem, bpm, camelot), "root": str(sorter.ROOT), "vocab": str(labeler.VOCAB)}
+
+
+def _cloud_on() -> bool:
+    from . import settings
+    return settings.get("instruments_on") == "cloud"
+
+
+@app.get("/api/settings")
+def get_settings():
+    from . import cloudsep, settings
+    ok, why = cloudsep.available()
+    return {**settings.load(), "cloud_ready": ok, "cloud_why": why, "cloud_gpu": cloudsep.GPU}
+
+
+@app.patch("/api/settings")
+def set_settings(body: dict):
+    from . import settings
+    if body.get("instruments_on") not in (None, "mac", "cloud"):
+        raise HTTPException(400, "instruments_on is mac or cloud")
+    settings.update(**body)
+    return get_settings()
 
 
 @app.get("/api/library/vocab")

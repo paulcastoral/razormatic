@@ -472,3 +472,5 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 .sItems .sitem .sdel:hover{background:#ff6b5a;color:#141518}
 .sItems .sitem b{padding-right:20px}
 .sname-in{width:100%;font:inherit;font-weight:600;color:var(--ink);background:var(--panel2);border:1px solid var(--accent);border-radius:4px;padding:1px 4px}
+.instwhere{margin-top:6px}
+#instWhy.err{color:#ff8a7a}

@@ -803,3 +803,47 @@ def test_deformer_lean_inference_is_exact():
     finally:
         instsep.ROW_BUDGET = old
     assert out.shape == ref.shape and torch.equal(out, ref)
+
+
+def test_instrument_split_on_the_cloud(tmp_path, monkeypatch):
+    """Setting 'cloud': the audio goes up as FLAC, progress comes back, the stems become lanes
+    exactly like a local split (silent ones dropped, the rest as other)."""
+    import io
+    import pytest
+    pytest.importorskip("modal")
+    import soundfile as sf
+    from razormatic import cloudsep, instsep, settings
+    monkeypatch.setattr(settings, "PATH", tmp_path / "settings.json")
+    settings.update(instruments_on="cloud")
+    assert {k: v for k, v in instsep.SHA256.items() if k in cloudsep.WEIGHTS} == cloudsep.WEIGHTS
+    sr = 44100
+    t = np.arange(sr * 2) / sr
+    horn = 0.3 * np.sin(2 * np.pi * 440 * t)
+    bass = 0.3 * np.sin(2 * np.pi * 55 * t)
+    mix = np.stack([horn + bass] * 2, 1).astype(np.float32)
+    sf.write(tmp_path / "in.wav", mix, sr)
+    sent = {}
+
+    class FakeGPU:
+        def remote_gen(self, flac, size):
+            x, s = sf.read(io.BytesIO(flac), dtype="float32", always_2d=True)
+            sent.update(n=len(x), sr=s, size=size)
+            for i in (1, 2, 3):
+                yield ("progress", i, 3)
+            out = {}
+            for slot, y in {"wind": horn, "bass": bass, "strings": 0 * t}.items():
+                b = io.BytesIO()
+                sf.write(b, np.stack([y] * 2, 1).astype(np.float32), s, format="FLAC", subtype="PCM_24")
+                out[slot] = b.getvalue()
+            yield ("result", out, s)
+    monkeypatch.setattr(cloudsep, "available", lambda: (True, ""))
+    monkeypatch.setattr(cloudsep, "_function", lambda progress: FakeGPU())
+    seen = []
+    files = instsep.run(tmp_path / "in.wav", tmp_path / "out", lambda p, m: seen.append(m))
+    assert sent == {"n": len(mix), "sr": sr, "size": instsep.size()}
+    assert set(files) == {"horns", "bass"}                       # silent strings dropped, nothing left over
+    assert any("window 3 of 3" in m for m in seen)
+    y, _ = sf.read(files["horns"])
+    assert np.max(np.abs(y[:, 0] - horn)) < 1e-4                 # 24-bit round trip
+    settings.update(instruments_on="mac")
+    assert settings.get("instruments_on") == "mac"

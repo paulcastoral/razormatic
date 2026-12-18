@@ -32,7 +32,8 @@ WEIGHTS = {   # Meta's files and their SHA-256 (the same as instsep.SHA256; a te
     "deformer_m.pt": "71e7349625f591af13ecfb2a6dee3411f80609be7066bb278826ef0952d6f7ae",
 }
 OVERLAP = 0.5       # on a GPU the extra windows are cheap: Meta's own setting
-BATCH = 4           # windows at once
+BATCH = 2           # windows at once
+GPU_ROW_BUDGET = 2 << 30   # bigger slices than on the Mac (instsep.ROW_BUDGET): the L40S has 48 GB
 
 
 def _fetch_weights():
@@ -65,6 +66,8 @@ image = (
     .pip_install("torch>=2.6", "numpy", "soundfile", "huggingface_hub>=0.34",
                  "git+https://github.com/facebookresearch/DeFormer")
     .run_function(_fetch_weights)
+    .env({"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"})
+    .add_local_python_source("razormatic")      # the same memory slicing as on the Mac (instsep)
 )
 app = modal.App(APP, image=image)
 
@@ -90,6 +93,10 @@ def separate(flac: bytes, checkpoint: str, device: str, batch: int):
     x, sr = sf.read(io.BytesIO(flac), dtype="float32", always_2d=True)
     if x.shape[1] == 1:
         x = np.repeat(x, 2, 1)
+    # DeFormer as Meta ships it holds ~10 GB per window; sliced, it's the same result in far less
+    from razormatic import instsep
+    instsep.ROW_BUDGET = GPU_ROW_BUDGET if device == "cuda" else instsep.ROW_BUDGET
+    instsep._bounded_layers(torch)
     model = load_model(checkpoint, device=device)
     sep = Separator(model, overlap=OVERLAP, batch_size=batch)
     seg = model.cfg.segment_samples
@@ -144,9 +151,12 @@ def available() -> tuple[bool, str]:
 
 
 def code_version() -> str:
-    """A fingerprint of this file: when it changes, the app on Modal is redeployed."""
+    """A fingerprint of what runs on Modal (this file and instsep.py): when it changes, the app
+    is redeployed."""
     import hashlib
-    return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]
+    h = hashlib.sha256(Path(__file__).read_bytes())
+    h.update((Path(__file__).parent / "instsep.py").read_bytes())
+    return h.hexdigest()[:16]
 
 
 def _function(progress):

@@ -2373,10 +2373,21 @@ async function loadSample(sid) {
 function sDur() { return SM.data ? SM.data.sample.duration : 1; }
 
 function renderSampler() {
-  $("#sItems").innerHTML = SM.list.length ? SM.list.map((x) => `<button draggable="true" title="Drag onto the Samples lane" data-sid="${x.id}" class="${x.id === SM.sid ? "on" : ""}"><b>${libStar("sample", x.id)}${esc(x.name)}</b><small>${esc(x.label)}</small>${tagMini(libTags("sample", x.id, x.tags))}</button>`).join("")
+  $("#sItems").innerHTML = SM.list.length ? SM.list.map((x) => `<div draggable="true" role="button" tabindex="0" title="Drag onto the Samples lane · double-click the name to rename" data-sid="${x.id}" class="sitem${x.id === SM.sid ? " on" : ""}"><span class="sdel" data-del="1" title="Delete this sample">×</span><b title="Double-click to rename">${libStar("sample", x.id)}<span class="sname-t">${esc(x.name)}</span></b><small>${esc(x.label)}</small>${tagMini(libTags("sample", x.id, x.tags))}</div>`).join("")
     : `<span class="dim">Drag on a lane to select a range, then <b>Send to Sampler</b>. Or drop audio files here.</span>`;
-  $$("#sItems button").forEach((b) => {
-    b.onclick = () => loadSample(b.dataset.sid).catch(alertErr);
+  $$("#sItems .sitem").forEach((b) => {
+    b.onclick = (e) => {
+      const sid = b.dataset.sid, now = performance.now(), last = SM.lastClick;
+      if (e.target.dataset.del) return deleteSample(sid).catch(alertErr);
+      if (b.querySelector("input")) return;
+      SM.lastClick = { sid, t: now };
+      // a second click on the name (a double-click; the first one redrew the list): rename
+      if (last && last.sid === sid && now - last.t < 450 && e.target.closest("b")) {
+        SM.lastClick = null;
+        return renameInList(b).catch(alertErr);
+      }
+      if (sid !== SM.sid) loadSample(sid).catch(alertErr);
+    };
     b.ondragstart = (e) => { e.dataTransfer.setData("text/x-sid", b.dataset.sid); e.dataTransfer.effectAllowed = "copy"; };
   });
   renderPads();
@@ -2674,13 +2685,52 @@ $("#sBank").onclick = async () => {
   const r = await api("POST", `/api/projects/${S.project.id}/samples/${SM.sid}/bank`);
   $("#sKitMsg").textContent = `Saved: ${r.path}`;
 };
-$("#sDelete").onclick = async () => {
-  if (!SM.data || !confirm(`Delete "${SM.data.sample.name}"?`)) return;
-  const r = await api("DELETE", `/api/projects/${S.project.id}/samples/${SM.sid}`);
-  SM.pads = r.pads; SM.list = SM.list.filter((x) => x.id !== SM.sid); SM.sid = null; SM.data = null;
+$("#sDelete").onclick = () => SM.data && deleteSample(SM.sid).catch(alertErr);
+// delete any sample from the list (× in its corner); its clips and pads go with it
+async function deleteSample(sid) {
+  const smp = SM.list.find((x) => x.id === sid);
+  if (!smp || !confirm(`Delete "${smp.name}"?`)) return;
+  const r = await api("DELETE", `/api/projects/${S.project.id}/samples/${sid}`);
+  SM.pads = r.pads; SM.list = SM.list.filter((x) => x.id !== sid);
   if (r.clips) { S.clips = r.clips; drawMain(); }
-  if (SM.list[0]) await loadSample(SM.list[0].id); else renderSampler();
-};
+  if (SM.sid === sid) {
+    SM.sid = null; SM.data = null;
+    if (SM.list[0]) await loadSample(SM.list[0].id); else renderSampler();
+  } else renderSampler();
+}
+// rename in place: double-click the name, Enter keeps it, Esc puts it back
+async function renameInList(btn) {
+  const sid = btn.dataset.sid;
+  if (SM.sid !== sid) {          // open it first, so its loading doesn't redraw the list under the box
+    await loadSample(sid);
+    btn = $(`#sItems .sitem[data-sid="${sid}"]`);
+    if (!btn) return;
+  }
+  const smp = SM.list.find((x) => x.id === sid), b = btn.querySelector("b");
+  if (!smp || b.querySelector("input")) return;
+  b.innerHTML = `<input class="sname-in" value="${esc(smp.name)}" spellcheck="false">`;
+  btn.draggable = false;
+  const inp = b.querySelector("input");
+  inp.focus(); inp.select();
+  let done = false;
+  const finish = async (keep) => {
+    if (done) return; done = true;
+    const name = inp.value.trim();
+    if (keep && name && name !== smp.name) {
+      const d = await api("PATCH", `/api/projects/${S.project.id}/samples/${sid}`, { name });
+      const i = SM.list.findIndex((x) => x.id === sid); SM.list[i] = d.sample;
+      if (SM.sid === sid && SM.data) SM.data.sample = d.sample;
+    }
+    renderSampler();
+  };
+  inp.onkeydown = (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") { e.preventDefault(); finish(true).catch(alertErr); }
+    if (e.key === "Escape") finish(false).catch(alertErr);
+  };
+  inp.onclick = (e) => e.stopPropagation();
+  inp.onblur = () => finish(true).catch(alertErr);
+}
 $("#sAuto").onclick = async () => {
   try {
     const r = await api("POST", `/api/projects/${S.project.id}/pads/auto`);
@@ -3480,12 +3530,13 @@ $("#hPrevKeep").onclick = () => { const it = HV.prev; if (it) keepHarvest([it]).
 $("#hPrevClose").onclick = () => endPreview();
 
 // ------------------------------------------------------------ sound output: which device, and a test chime
-async function refreshOutput() {
+async function refreshOutput(fresh) {
   try {
-    const r = await api("GET", "/api/player/output");
+    const r = await api("GET", `/api/player/output${fresh ? "?fresh=true" : ""}`);
     $("#outName").textContent = r.available ? (r.current || "default") : "browser";
     $("#outBtn").classList.toggle("warn", !r.available);
-    $("#outBtn").title = r.available ? `Playing through ${r.current}${r.choice ? "" : " (following the Mac's sound output)"}` :
+    if (r.choice && !r.connected) $("#outName").textContent = `${r.current || "Mac output"} (${r.choice} unplugged)`;
+    $("#outBtn").title = r.available ? `Playing through ${r.current}${r.choice ? (r.connected ? "" : `: ${r.choice} is unplugged, it switches back when you plug it in`) : " (following the Mac's sound output)"}` :
       `Razormatic can't reach a sound output (${r.error || "no device"}), so the browser plays instead`;
     return r;
   } catch (e) { return null; }
@@ -3493,12 +3544,14 @@ async function refreshOutput() {
 async function openOutMenu() {
   const menu = $("#outMenu");
   if (!menu.classList.contains("hidden")) { menu.classList.add("hidden"); return; }
-  const r = await refreshOutput();
+  menu.innerHTML = `<div class="k">SOUND OUTPUT</div><div class="dim tiny" style="padding:4px 8px">looking for devices…</div>`;
+  menu.classList.remove("hidden");
+  const r = await refreshOutput(true);
   if (!r) return;
   menu.innerHTML = `
     <div class="k">SOUND OUTPUT</div>
-    <button data-dev="" class="${r.choice ? "" : "on"}">Follow the Mac's output${!r.choice && r.current ? ` · ${esc(r.current)}` : ""}</button>
-    ${r.devices.map((d) => `<button data-dev="${esc(d)}" class="${r.choice === d ? "on" : ""}">${esc(d)}</button>`).join("")}
+    <button data-dev="" class="${r.choice ? "" : "on"}">Follow the Mac's output${r.mac ? ` · ${esc(r.mac)}` : ""}</button>
+    ${r.devices.map((d) => `<button data-dev="${esc(d)}" class="${r.choice === d ? "on" : ""}">${esc(d)}${r.choice === d && !r.connected ? ` <span class="dim">· unplugged</span>` : ""}</button>`).join("")}
     <div class="sep"></div>
     <button id="outTest">▶ Test sound</button>
     ${r.error ? `<div class="err">${esc(r.error)}</div>` : ""}`;

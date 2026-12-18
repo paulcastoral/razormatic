@@ -183,8 +183,8 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 .k{color:#9a9da4;font-size:10px;letter-spacing:.08em;display:block}
 .sList{width:170px;flex:none;display:flex;flex-direction:column;gap:6px;min-height:0}
 .sItems{flex:1;overflow:auto;display:flex;flex-direction:column;gap:4px}
-.sItems button{display:flex;flex-direction:column;align-items:flex-start;gap:1px;padding:6px 8px;border-radius:6px;border:1px solid var(--line);background:var(--panel);cursor:pointer;text-align:left}
-.sItems button.on{border-color:var(--accent);background:#2a1d14}
+.sItems .sitem{display:flex;flex-direction:column;align-items:flex-start;gap:1px;color:var(--ink);padding:6px 8px;border-radius:6px;border:1px solid var(--line);background:var(--panel);cursor:pointer;text-align:left}
+.sItems .sitem.on{border-color:var(--accent);background:#2a1d14}
 .sItems small{color:var(--dim);font-size:10px}
 .sMain{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
 .sMain .row.wrap{gap:6px}
@@ -226,7 +226,7 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 .selbox.looping span::before{content:"⟳ LOOP  ";color:var(--accent)}
 .btn.looping{border-color:var(--accent);color:var(--accent);background:#2a1d14}
 .lane .canvaswrap.dropping{outline:2px dashed #c4a2ff;outline-offset:-2px}
-.sItems button[draggable=true]{cursor:grab}
+.sItems .sitem[draggable=true]{cursor:grab}
 #loopBand{position:absolute;top:0;background:rgba(255,122,46,.08);border-left:2px solid rgba(255,122,46,.8);border-right:2px solid rgba(255,122,46,.8);pointer-events:none;z-index:2}
 #mLoop.looping{border-color:var(--accent);color:var(--accent);background:#2a1d14}
 #mLoopLen{height:30px}
@@ -465,3 +465,10 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 .colR > *{flex:none}
 .colR > .spacer{flex:1 1 0}
 #gGo{position:sticky;bottom:0;z-index:2;box-shadow:0 -12px 18px 6px var(--bg, #0b0b0c)}
+/* sample list: × to delete, double-click to rename */
+.sItems .sitem{position:relative}
+.sItems .sitem .sdel{position:absolute;top:4px;right:6px;width:18px;height:18px;line-height:17px;text-align:center;border-radius:4px;color:var(--dim);font-size:14px;opacity:0;cursor:pointer}
+.sItems .sitem:hover .sdel,.sItems .sitem.on .sdel{opacity:1}
+.sItems .sitem .sdel:hover{background:#ff6b5a;color:#141518}
+.sItems .sitem b{padding-right:20px}
+.sname-in{width:100%;font:inherit;font-weight:600;color:var(--ink);background:var(--panel2);border:1px solid var(--accent);border-radius:4px;padding:1px 4px}

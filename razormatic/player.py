@@ -43,6 +43,31 @@ def _system_output():
         return None
 
 
+_SNAPSHOT = r"""
+import json, sounddevice as sd
+outs = [d["name"] for d in sd.query_devices() if d["max_output_channels"] >= 2]
+try:
+    default = sd.query_devices(kind="output")["name"]
+except Exception:
+    default = None
+print(json.dumps({"devices": list(dict.fromkeys(outs)), "default": default}))
+"""
+
+
+def _snapshot() -> dict | None:
+    """The sound outputs connected right now, and which one the Mac uses. Asked in a separate
+    process: this one's audio library only sees the devices it found when it started, and
+    making it look again would interrupt what's playing."""
+    import json
+    import subprocess
+    import sys
+    try:
+        r = subprocess.run([sys.executable, "-c", _SNAPSHOT], capture_output=True, text=True, timeout=8)
+        return json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() else None
+    except Exception:
+        return None
+
+
 class Player:
     pv = None          # sampler preview (class defaults so a bare Player still works)
     pv_pos = 0
@@ -70,7 +95,9 @@ class Player:
         self._hi, self._lo = _click(self.sr, 1600), _click(self.sr, 1000)
         self.choice: str | None = None      # a device the user picked by name; None = follow the Mac's output
         self.device_name = None
+        self.on_choice = True               # False while the picked device is unplugged (playing on the Mac's output)
         self._sys_out = _system_output()
+        self.snap = _snapshot() or {"devices": [], "default": None}
         self._open()
         # headphones in or out, AirPods connecting, a device asleep: reopen on the new output
         threading.Thread(target=self._watch, daemon=True, name="razormatic-output").start()
@@ -105,6 +132,7 @@ class Player:
         if self.choice:
             match = [i for i, d in enumerate(sd.query_devices()) if d["name"] == self.choice and d["max_output_channels"] >= 2]
             device = match[0] if match else None
+            self.on_choice = device is not None      # unplugged: the Mac's output until it's back
         try:
             st = sd.OutputStream(samplerate=self.sr, channels=2, dtype="float32", blocksize=1024, callback=self._cb,
                                  device=device)
@@ -120,29 +148,52 @@ class Player:
             return False
 
     def _watch(self):
+        """Every second: has the Mac's output changed (CoreAudio, cheap)? Every 3 s: what's
+        plugged in now (a fresh look, in another process)? Reopen when either says so."""
         import time
         tick = 0
         while True:
             time.sleep(1.0)
             tick += 1
             try:
+                why = None
                 now = _system_output()
-                dead = self.stream is not None and not self.stream.active
-                retry = self.stream is None and now is not None and tick % 10 == 0     # no output: try again now and then
-                if (now != self._sys_out and not self.choice) or dead or retry:
+                if now != self._sys_out:
                     self._sys_out = now
-                    log.info("audio output changed: reopening")
+                    if not self.choice or not self.on_choice:
+                        why = "the Mac's sound output changed"
+                if self.stream is not None and not self.stream.active:
+                    why = "the output stopped"
+                if tick % 3 == 0:
+                    snap = _snapshot()
+                    if snap:
+                        old, self.snap = self.snap, snap
+                        if not self.choice and snap["default"] != old.get("default"):
+                            why = f"the Mac now plays through {snap['default']}"
+                        if self.choice and not self.on_choice and self.choice in snap["devices"]:
+                            why = f"{self.choice} is back"
+                        if self.choice and self.on_choice and self.choice not in snap["devices"]:
+                            why = f"{self.choice} was unplugged"
+                        if self.stream is None and snap["devices"]:
+                            why = "an output is available"
+                if why:
+                    log.info("audio: %s, reopening", why)
                     self._open(refresh=True)
             except Exception as e:      # never let the watcher die
                 log.warning("output watcher: %s", e)
 
-    def outputs(self) -> dict:
-        try:
-            import sounddevice as sd
-            names = [d["name"] for d in sd.query_devices() if d["max_output_channels"] >= 2]
-        except Exception:
-            names = []
-        return {"devices": list(dict.fromkeys(names)), "current": self.device_name, "choice": self.choice,
+    def outputs(self, fresh: bool = False) -> dict:
+        """What's plugged in (looked at again when the menu opens), and what's playing."""
+        if fresh:
+            self.snap = _snapshot() or self.snap
+        names = list(self.snap.get("devices") or [])
+        if self.choice and self.choice not in names:
+            names.append(self.choice)        # keep showing the picked one while it's unplugged
+        current = self.device_name
+        if current in (None, "default output") and self.snap.get("default"):
+            current = self.snap["default"]
+        return {"devices": names, "current": current, "choice": self.choice, "mac": self.snap.get("default"),
+                "connected": self.choice in (self.snap.get("devices") or []) if self.choice else True,
                 "available": self.available, "error": self.error}
 
     def set_output(self, name: str | None) -> dict:
@@ -150,7 +201,7 @@ class Player:
         self.choice = name or None
         self._sys_out = _system_output()
         self._open(refresh=True)
-        return self.outputs()
+        return self.outputs(fresh=True)
 
     def test_tone(self):
         """A short two-note chime through the current output."""

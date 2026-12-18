@@ -787,8 +787,8 @@ def player_load(body: dict):
 
 
 @app.get("/api/player/output")
-def player_outputs():
-    return player().outputs()
+def player_outputs(fresh: bool = False):
+    return player().outputs(fresh)
 
 
 @app.post("/api/player/output")

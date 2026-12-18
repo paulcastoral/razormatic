@@ -30,10 +30,10 @@ horns or strings on their own. `RAZORMATIC_DEFORMER=m` uses the bigger model (a 
 about 3x slower).
 
 **Run on: Cloud GPU.** In the Grid tab, under STEMS, switch **Run on** to **Cloud GPU** and the
-split runs on a rented GPU (Modal, an L40S): a whole song in a few minutes for a few cents, and
+split runs on a rented GPU (Modal, an H100): a whole song in a few minutes for cents, and
 the Mac stays free. It uses your Modal sign-in (`uv run modal setup` if it says you aren't). The
 first cloud split sets up Razormatic's app on Modal, which takes a few minutes once.
-`RAZORMATIC_MODAL_GPU` picks another GPU (A10G, L4, A100, H100). Split deeper on Other follows the
+`RAZORMATIC_MODAL_GPU` picks another GPU (L40S is about half the price, a bit slower). Split deeper on Other follows the
 same switch.
 
 ## Library

@@ -2,14 +2,14 @@
 
 This one file is both:
   * the Modal app: a container with PyTorch, DeFormer and its weights built in (checked against
-    Meta's SHA-256), running on an L40S at half precision, several windows at a time; and
+    Meta's SHA-256), running on an H100 at half precision, several windows at a time; and
   * the client Razormatic calls: deploys the app the first time (a few minutes, once), sends the
     audio up as FLAC, gets the stems back as FLAC, then writes the lanes exactly like a local
     split (instsep.write_stems).
 
-Needs Modal set up on this Mac (`modal setup`, once). Cost is per second of GPU time: an L40S is
-about $2/hour, so a whole song is a few cents. RAZORMATIC_MODAL_GPU picks another GPU (A10G, L4,
-A100, H100).
+Needs Modal set up on this Mac (`modal setup`, once). Cost is per second of GPU time: an H100 is
+about $4.30/hour but quick, so a whole song is cents. RAZORMATIC_MODAL_GPU picks another GPU
+(L40S, A100-80GB, H200 ...).
 
 The container never imports the rest of Razormatic: everything it needs is in this file.
 """
@@ -24,7 +24,7 @@ from pathlib import Path
 import modal
 
 APP = "razormatic-deformer"
-GPU = os.environ.get("RAZORMATIC_MODAL_GPU", "L40S")
+GPU = os.environ.get("RAZORMATIC_MODAL_GPU", "H100")
 REPO = "facebook/DeFormer"
 MIRRORS = ("TechnoBaptist/DeFormer",)
 WEIGHTS = {   # Meta's files and their SHA-256 (the same as instsep.SHA256; a test keeps them in step)
@@ -32,8 +32,9 @@ WEIGHTS = {   # Meta's files and their SHA-256 (the same as instsep.SHA256; a te
     "deformer_m.pt": "71e7349625f591af13ecfb2a6dee3411f80609be7066bb278826ef0952d6f7ae",
 }
 OVERLAP = 0.5       # on a GPU the extra windows are cheap: Meta's own setting
-BATCH = 2           # windows at once
-GPU_ROW_BUDGET = 2 << 30   # bigger slices than on the Mac (instsep.ROW_BUDGET): the L40S has 48 GB
+# windows at once: the 80 GB cards take 4 (sliced, ~5 GB a window), the 44-48 GB ones 2
+BATCH = 4 if GPU.upper().split("-")[0].split(":")[0] in ("H100", "H200", "B200", "A100") else 2
+GPU_ROW_BUDGET = 2 << 30   # bigger slices than on the Mac (instsep.ROW_BUDGET): GPUs have room
 
 
 def _fetch_weights():

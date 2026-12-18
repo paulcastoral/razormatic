@@ -75,7 +75,7 @@ def find_hits(lanes: dict, others: np.ndarray | None, bpm: float, bar1: float, s
             bleed = _rms(om, a, b) if om is not None else 0.0
             clean = _db(pk) - max(_db(before), _db(bleed) - 6)
             out.append({"kind": "hit", "role": role, "lane": lane, "t0": round(t - 0.003, 4), "t1": round(t + length, 4),
-                        "score": round(float(clean), 1), "label": f"{pads_mod.LABEL[role]} · bar {bar_label(t, bpm, bar1)}"})
+                        "score": round(float(clean), 1), "label": pads_mod.LABEL[role], "at": bar_label(t, bpm, bar1)})
     # the cleanest few of each kind, not all from the same spot
     best = []
     for role in HIT_ROLES:
@@ -86,6 +86,9 @@ def find_hits(lanes: dict, others: np.ndarray | None, bpm: float, bar1: float, s
                 chosen.append(h)
             if len(chosen) >= PER_ROLE:
                 break
+        for n, h in enumerate(chosen):          # Kick, Kick 2, Kick 3 (where they sit is in "at")
+            if n:
+                h["label"] = f"{h['label']} {n + 1}"
         best += chosen
     return best
 
@@ -162,6 +165,8 @@ def find_vocals(x: np.ndarray | None, lane: str, bpm: float, bar1: float, sr: in
         start = g if abs(g - a) < 0.06 else a - 0.01
         out.append({"kind": "vocal", "role": "vocal" if b - a > 1.2 else "vocal_shot", "lane": lane,
                     "t0": round(max(0.0, start), 4), "t1": round(b + 0.15, 4), "score": round(float(_db(lvl)), 1),
-                    "label": f"Vocal · bar {bar_label(a, bpm, bar1)} · {b - a:.1f}s"})
+                    "at": bar_label(a, bpm, bar1), "label": f"{b - a:.1f}s"})
     out.sort(key=lambda v: v["t0"])
+    for n, v in enumerate(out):
+        v["label"] = f"Vocal {n + 1} · {v['label']}"
     return out

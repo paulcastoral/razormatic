@@ -204,7 +204,7 @@ class SamplerMixin:
         label = f"{'Full track' if lane == 'mix' else lane.capitalize()} · bars {bar(t0):.2f}–{bar(t1):.2f}"
         audio.save(self.path("samples", f"{sid}.wav"), raw)
         pitch = smp.detect_pitch(raw)
-        s = {"id": sid, "name": name or f"{self.meta['name']} {lane} {bar(t0):.1f}", "lane": lane,
+        s = {"id": sid, "name": name or f"{self.meta['name']} {self.lane_label(lane) if lane != 'mix' else 'full track'}", "lane": lane,
              "t0": round(t0, 6), "t1": round(t1, 6), "label": label, "duration": round(len(raw) / audio.SR, 4),
              "pitch": pitch, "params": {}, "created": time.time()}
         self.samples()[sid] = s

@@ -264,7 +264,7 @@ async function openProject(id) {
 }
 
 function setScreen(name) {
-  if (name !== "samp" && SM.open) { SM.open = false; SPlay.stop(); }
+  if (name !== "samp" && SM.open) { SM.open = false; SPlay.stop(); stopAudition(true); }
   S.screen = name;
   ["home", "grid", "main", "stems", "samp"].forEach((n) => $(`#${n}`).classList.toggle("hidden", n !== name));
   const ready = !!(S.project && S.project.out && S.project.stage === "ready");
@@ -1111,6 +1111,12 @@ document.addEventListener("keydown", async (e) => {
   }
   if (S.screen === "stems") { stemsKey(e); return; }
   if (S.screen === "samp") {
+    if (HV.prev) {
+      if (e.code === "Space") { e.preventDefault(); $("#hPrevPlay").click(); }
+      else if (e.code === "Enter") { e.preventDefault(); $("#hPrevKeep").click(); }
+      else if (e.code === "Escape") $("#hPrevClose").click();
+      return;
+    }
     if (e.code === "Space") { e.preventDefault(); $("#sPlay").click(); }
     return;
   }
@@ -2355,6 +2361,7 @@ async function grabToSampler(r) {
 async function loadSample(sid) {
   const d = await api("GET", `/api/projects/${S.project.id}/samples/${sid}`);
   if (SM.sid !== sid) SM.view = null;
+  if (HV.prev) endPreview(true);
   SM.sid = sid; SM.data = d; SM.params = Object.assign({}, d.sample.params); SM.sel = null;
   setTimeout(showSel, 0);
   const i = SM.list.findIndex((x) => x.id === sid);
@@ -2434,7 +2441,9 @@ function sZoom(f, at) {
   drawSampleWave(); showSel();
 }
 function drawSampleWave() {
-  if (!SM.open || !SM.data) return;
+  if (!SM.open) return;
+  if (HV.prev) return drawHarvestPreview();
+  if (!SM.data) return;
   const wrap = $("#sWrap"), dur = sDur(), p = sp(), [v0, v1] = sView();
   const c = layer(wrap, "w");
   drawWave(c, SM.data.wave, v0, v1);
@@ -2759,7 +2768,7 @@ function padMarkerAt(e, rect, pxOf) {
   return best;
 }
 $("#sWrap").addEventListener("mousedown", (e) => {
-  if (!SM.data || e.button !== 0 || e.target.id === "sSel") return;
+  if (HV.prev || !SM.data || e.button !== 0 || e.target.id === "sSel") return;
   const rect = e.currentTarget.getBoundingClientRect();
   const { dur, tAt, pxOf } = sMap(rect);
   const p = sp(), t = tAt(e.clientX), a = p.start || 0, b = p.end || dur;
@@ -2800,7 +2809,7 @@ $("#sWrap").addEventListener("mousedown", (e) => {
 });
 
 $("#sWrap").addEventListener("mousemove", (e) => {
-  if (!SM.data) return;
+  if (!SM.data || HV.prev) { e.currentTarget.style.cursor = "default"; return; }
   const rect = e.currentTarget.getBoundingClientRect(), p = sp();
   const { dur, pxOf } = sMap(rect);
   const near = Math.abs(e.clientX - pxOf(p.start || 0)) < 10 || Math.abs(e.clientX - pxOf(p.end || dur)) < 10
@@ -2833,7 +2842,7 @@ function dragPadMarker(e, i, tAt) {
 }
 // zoom: wheel / pinch around the mouse, sideways scroll pans, double-click fits
 $("#sWrap").addEventListener("wheel", (e) => {
-  if (!SM.data) return;
+  if (!SM.data || HV.prev) return;
   e.preventDefault();
   const rect = e.currentTarget.getBoundingClientRect(), { tAt } = sMap(rect);
   if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && !e.ctrlKey) {
@@ -2941,16 +2950,43 @@ const HV_HEAD = { hit: "DRUM HITS", loop: "LOOPS & BREAKS", vocal: "VOCAL PHRASE
 const hvKey = (it) => `${it.lane}@${it.t0}`;
 function hvAll() { return HV.items ? [...HV.items.hits, ...HV.items.loops, ...HV.items.vocals] : []; }
 function hvShown() { return hvAll().filter((it) => HV.filt === "all" || it.kind === HV.filt); }
-async function audition(it) {
-  SPlay.stop(); SPlay.stopSong();
-  const body = { lane: it.lane, t0: it.t0, t1: it.t1 };
+// hear a stretch of a lane (a harvest find, a bar of the source strip); loops repeat until stopped
+const AU = { it: null, t0: 0, loop: false, audio: null };
+async function audition(it, loop = false) {
+  SPlay.stop(); SPlay.stopSong(); stopAudition(true);
+  const body = { lane: it.lane, t0: it.t0, t1: it.t1, loop };
   if (!SPlay.engine()) body.wav = true;
   const r = await fetch(`/api/projects/${S.project.id}/audition`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
   if ((r.headers.get("content-type") || "").includes("audio")) {
     const url = URL.createObjectURL(await r.blob());
-    const a = new Audio(url); a.onended = () => URL.revokeObjectURL(url); a.play().catch(() => {});
+    const a = new Audio(url); a.loop = loop;
+    a.onended = () => { URL.revokeObjectURL(url); if (AU.audio === a) stopAudition(true); };
+    AU.audio = a; a.play().catch(() => {});
   }
+  AU.it = it; AU.t0 = performance.now(); AU.loop = loop;
+  requestAnimationFrame(auditionTick);
+  hvPrevState();
+}
+function stopAudition(quiet) {
+  const was = !!AU.it;
+  AU.it = null;
+  if (AU.audio) { AU.audio.pause(); AU.audio = null; }
+  else if (was && SPlay.engine()) api("POST", `/api/projects/${S.project.id}/audition`, { stop: true }).catch(() => {});
+  $("#sHead").style.display = "none";
+  if (!quiet || was) hvPrevState();
+}
+// the playhead over the previewed find, and the end of a one-shot play
+function auditionTick() {
+  const it = AU.it;
+  if (!it) return;
+  const len = it.t1 - it.t0, el = (performance.now() - AU.t0) / 1000;
+  if (!AU.loop && el >= len) { stopAudition(); return; }
+  if (HV.prev === it) {
+    const at = it.t0 + (el % len), [v0, v1] = [it.t0, it.t1], head = $("#sHead");
+    head.style.display = "block"; head.style.left = `${((at - v0) / (v1 - v0)) * 100}%`;
+  }
+  requestAnimationFrame(auditionTick);
 }
 function renderHarvest() {
   const box = $("#hItems");
@@ -2963,8 +2999,9 @@ function renderHarvest() {
   for (const it of shown) {
     if (it.kind !== last) { html += `<div class="hgrp">${HV_HEAD[it.kind]}</div>`; last = it.kind; }
     const k = hvKey(it), kept = HV.kept.has(k);
-    html += `<div class="hItem${kept ? " kept" : ""}${HV.on === k ? " on" : ""}" data-k="${esc(k)}" title="${esc(it.lane)} · ${it.t0.toFixed(2)}–${it.t1.toFixed(2)} s${it.kind === "hit" ? ` · ${it.score} dB clear of what's around it` : ""}">
+    html += `<div class="hItem${kept ? " kept" : ""}${HV.on === k ? " on" : ""}" data-k="${esc(k)}" title="${esc(laneLabelOf(it.lane))}${it.at ? ` · bar ${it.at}` : ""} · ${it.t0.toFixed(2)}–${it.t1.toFixed(2)} s${it.kind === "hit" ? ` · ${it.score} dB clear of what's around it` : ""}">
       <i class="hrole" style="background:${HV_COL[it.kind]}"></i><span class="hlab">${esc(it.label)}</span>
+      <button class="btn mini hplay" data-play="1" title="Preview: play / stop">${AU.it && hvKey(AU.it) === k ? "■" : "▶"}</button>
       <button class="btn mini" data-keep="1">${kept ? "kept" : "Keep"}</button></div>`;
   }
   box.innerHTML = html;
@@ -2975,14 +3012,17 @@ function renderHarvest() {
     el.onmouseleave = () => { HV.hover = null; drawCtx(); };
     el.onclick = (e) => {
       if (e.target.dataset.keep) return keepHarvest([it]).catch(alertErr);
+      if (e.target.dataset.play && AU.it === it) { stopAudition(); return; }   // ■ stops it
+      if (HV.prev === it && AU.it === it) { stopAudition(); return; }     // click again: stop
       HV.on = el.dataset.k; $$("#hItems .hItem").forEach((x) => x.classList.toggle("on", x === el));
-      audition(it).catch(alertErr);
+      previewHarvest(it).catch(alertErr);
     };
   });
 }
 async function scanHarvest() {
   SPlay.stop(); SPlay.stopSong();
   const { job } = await api("POST", `/api/projects/${S.project.id}/harvest`);
+  if (HV.prev) endPreview();
   HV.items = await runJob(job, "Harvesting the song");
   HV.kept = new Set();
   const n = hvAll().length;
@@ -2995,7 +3035,7 @@ async function keepHarvest(list) {
   for (const it of list) {
     const k = hvKey(it);
     if (HV.kept.has(k)) continue;
-    const name = it.label.split(" · ").slice(0, it.kind === "hit" ? 1 : 2).join(" ");
+    const name = it.label.split(" · ").slice(0, it.kind === "loop" ? 2 : 1).join(" ");
     const res = await api("POST", `/api/projects/${S.project.id}/samples`, { lane: it.lane, t0: it.t0, t1: it.t1, name });
     HV.kept.add(k); last = res.sample;
     if (it.kind === "loop") {   // loops keep their loop flag, so they play and export seamless
@@ -3385,5 +3425,58 @@ async function openLibImport() {
 }
 $("#libImportHome").onclick = () => openLibImport().catch(alertErr);
 $("#libImport").onclick = () => openLibImport().catch(alertErr);
+
+// ------------------------------------------------------------ harvest preview in the sampler
+// a find shows in the big waveform and plays; nothing is kept until you hit Keep
+async function previewHarvest(it) {
+  SPlay.stop();
+  HV.prev = it;
+  $("#sampler").classList.add("previewing");
+  $("#hPrevBar").classList.remove("hidden");
+  $("#sLib").classList.add("hidden");
+  $("#hPrevName").textContent = it.label.split(" · ")[0];
+  const beats = (it.t1 - it.t0) / (60 / S.project.out.bpm);
+  $("#hPrevInfo").textContent = [laneLabelOf(it.lane), ...it.label.split(" · ").slice(1),
+    beats >= 1 ? `${+beats.toFixed(2)} beats` : `${Math.round((it.t1 - it.t0) * 1000)} ms`, it.kind === "loop" ? "loops" : ""].filter(Boolean).join(" · ");
+  if ($("#sSel")) $("#sSel").style.display = "none";
+  drawSampleWave(); drawCtx();
+  await audition(it, it.kind === "loop");
+}
+function drawHarvestPreview() {
+  const it = HV.prev, wrap = $("#sWrap");
+  drawWave(layer(wrap, "w"), S.waves[it.lane] || S.waves.mix, it.t0, it.t1, { map: (t) => arrMap(t, it.lane), gain: 1 });
+  const o = S.project.out;
+  drawGridLines(layer(wrap, "g"), it.t0, it.t1, o.bpm, o.bar1, { labels: true });
+  const { ctx, w, h } = fit(layer(wrap, "o"));
+  ctx.font = "11px Inter, sans-serif"; ctx.fillStyle = "rgba(255,255,255,.55)";
+  ctx.fillText("Preview from the song: Keep it to slice, shape or put it on a pad", 10, h - 10);
+}
+function hvPrevState() {
+  const on = !!(HV.prev && AU.it === HV.prev);
+  $("#hPrevPlay").textContent = on ? "■ Stop" : "▶ Play";
+  $("#hPrevPlay").classList.toggle("on", on);
+  $$("#hItems .hItem").forEach((x) => {
+    const on = !!AU.it && x.dataset.k === hvKey(AU.it);
+    x.classList.toggle("playing", on);
+    const b = x.querySelector(".hplay");
+    if (b) { b.textContent = on ? "■" : "▶"; b.classList.toggle("on", on); }
+  });
+}
+function endPreview(quiet) {
+  stopAudition(true);
+  HV.prev = null;
+  $("#sampler").classList.remove("previewing");
+  $("#hPrevBar").classList.add("hidden");
+  $("#sLib").classList.remove("hidden");
+  if ($("#sSel")) $("#sSel").style.display = "";
+  if (!quiet) { drawSampleWave(); drawCtx(); showSel(); }
+}
+$("#hPrevPlay").onclick = () => {
+  const it = HV.prev;
+  if (!it) return;
+  if (AU.it === it) stopAudition(); else audition(it, it.kind === "loop").catch(alertErr);
+};
+$("#hPrevKeep").onclick = () => { const it = HV.prev; if (it) keepHarvest([it]).catch(alertErr); };
+$("#hPrevClose").onclick = () => endPreview();
 
 showHome().catch(alertErr);

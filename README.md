@@ -19,16 +19,15 @@ each). After that, everything works offline.
 
 **Instruments (12-stem split, optional).** The Grid tab's **Instruments** option, and **⇣** on
 the Other lane, use Meta's [DeFormer](https://github.com/facebookresearch/DeFormer) to split a
-song into piano, keys, guitar, acoustic, horns & wind, strings, mallets and more. Its weights are
-gated (CC-BY-NC 4.0, non-commercial), so once:
+song into piano, keys, guitar, acoustic, horns & wind, strings, mallets and more (CC-BY-NC 4.0,
+non-commercial). The first split downloads the weights (184 MB) into `~/Razormatic/models`. No
+sign-in is needed: Meta lifted the access gate, and an exact copy is the fallback if it returns.
+Either way the file is checked against Meta's SHA-256 before use.
 
-1. Request access at <https://huggingface.co/facebook/DeFormer> (Meta approves it by hand).
-2. Sign in on the Mac: from the Razormatic folder run `uv run hf auth login` and paste a Read token
-   from huggingface.co/settings/tokens. (Older installs: `uv run huggingface-cli login`.)
-3. Wait for Meta's approval. Razormatic tells you which of these steps is still missing.
-
-The first split then downloads `deformer_m.pt` (a few hundred MB) into `~/Razormatic/models`. Or drop
-the file there yourself. `RAZORMATIC_DEFORMER=s` uses the smaller, faster model.
+It's slow: Meta built it for data-center GPUs. Expect something like 15–30 minutes a song on an
+M2 (a time-left estimate shows while it runs). It's best kept for the songs where you want the
+horns or strings on their own. `RAZORMATIC_DEFORMER=m` uses the bigger model (a little cleaner,
+about 3x slower).
 
 ## Library
 

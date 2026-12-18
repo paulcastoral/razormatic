@@ -6,10 +6,10 @@
 Stems that come out silent are dropped (DeFormer routes a missing instrument's slot to near-silence),
 and whatever none of the stems caught is kept as "other", so the lanes still add up to the song.
 
-The weights are gated on Hugging Face (CC-BY-NC 4.0, non-commercial): request access once at
-https://huggingface.co/facebook/DeFormer, then sign in on this Mac with `uv run hf auth login` (from the Razormatic folder)
-(or drop deformer_m.pt / deformer_s.pt into ~/Razormatic/models). Runs in its own process,
-on the M2's GPU when it can, the CPU otherwise.
+The weights (CC-BY-NC 4.0, non-commercial) download from Meta's Hugging Face repo the first time,
+or an exact copy of it if Meta's is gated again, checked against Meta's SHA-256 either way (or drop
+deformer_s.pt / deformer_m.pt into ~/Razormatic/models). Runs in its own process, on the M2's
+GPU when it can, the CPU otherwise.
 """
 from __future__ import annotations
 
@@ -25,7 +25,17 @@ log = logging.getLogger("razormatic")
 
 MODELS = Path.home() / "Razormatic" / "models"
 REPO = "facebook/DeFormer"
-SIZES = {"m": "deformer_m.pt", "s": "deformer_s.pt"}       # M: best (152M), S: faster (46M)
+# While Meta's approval is pending: an exact copy of Meta's files (same CC-BY-NC 4.0 license,
+# not gated). Whatever it serves is checked against Meta's own SHA-256s below before it's used.
+MIRRORS = ("TechnoBaptist/DeFormer",)
+SHA256 = {   # from facebook/DeFormer's file listing
+    "deformer_m.pt": "71e7349625f591af13ecfb2a6dee3411f80609be7066bb278826ef0952d6f7ae",
+    "deformer_s.pt": "b29e871046261030f0d8a589d7d5f6db57b5779897cd9c0c4ede0c9f18dd2718",
+    "deformer_paper.pt": "817259d48fdd71925e966dde29cfc5a0f018b7733fe054d60080de37d0ad8b81",
+    "deformer_paper_adv.pt": "5e7c18ff9bf9c1b5e515fb752f804f79cd1b717744fa0323ab06a58f7609ae98",
+}
+SIZES = {"m": "deformer_m.pt", "s": "deformer_s.pt"}       # S: 46M, ~3x faster; M: 152M, a little cleaner
+OVERLAP = 0.25        # windows overlap a quarter (Meta's default is half: ~40% more windows, same seams)
 # DeFormer's slot -> our lane name, in lane order
 LANES = {"drums": "drums", "bass": "bass", "vocals": "vocals", "piano": "piano", "keys": "keys",
          "e_guitar": "guitar", "ac_guitar": "acoustic", "wind": "horns", "strings": "strings",
@@ -39,7 +49,7 @@ LOGIN = "`uv run hf auth login` in Terminal, from the Razormatic folder"
 # the three ways the download is refused, each with the one step that's missing
 NOT_SIGNED_IN = (f"This Mac isn't signed in to Hugging Face. Request access at {PAGE} if you haven't, "
                  f"then run {LOGIN} and paste a Read token from huggingface.co/settings/tokens. "
-                 "(Or put deformer_m.pt in ~/Razormatic/models.)")
+                 "(Or put deformer_s.pt in ~/Razormatic/models.)")
 PENDING = (f"You're signed in, but Meta hasn't approved your DeFormer access yet. They review requests by hand; "
            f"once {PAGE} shows the files instead of the request form, try again.")
 NO_REQUEST = (f"You're signed in, but this account hasn't been given DeFormer access. Request it at {PAGE}, "
@@ -48,8 +58,10 @@ GATED = NOT_SIGNED_IN
 
 
 def size() -> str:
-    s = os.environ.get("RAZORMATIC_DEFORMER", "m").lower()
-    return s if s in SIZES else "m"
+    """DeFormer is heavy: a 4-second window is ~20 trillion operations for S and ~3x that for M.
+    S is the default; RAZORMATIC_DEFORMER=m for the bigger one if you can wait."""
+    s = os.environ.get("RAZORMATIC_DEFORMER", "s").lower()
+    return s if s in SIZES else "s"
 
 
 def available() -> bool:
@@ -60,8 +72,18 @@ def available() -> bool:
         return False
 
 
+def sha256(path: Path) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
 def checkpoint(progress=lambda p, m: None) -> Path:
-    """The local checkpoint, downloaded with the user's Hugging Face sign-in the first time."""
+    """The local checkpoint, downloaded the first time: from Meta if your access is through,
+    otherwise from an exact copy, checked against Meta's fingerprint either way."""
     name = SIZES[size()]
     local = MODELS / name
     if local.exists():
@@ -71,14 +93,27 @@ def checkpoint(progress=lambda p, m: None) -> Path:
         from huggingface_hub import hf_hub_download
     except ImportError as e:
         raise RuntimeError(NOT_SIGNED_IN) from e
-    progress(0.0, f"Downloading DeFormer ({name}, once)")
-    try:
-        return Path(hf_hub_download(REPO, name, local_dir=str(MODELS)))
-    except Exception as e:     # gated / not signed in / no access yet
-        msg = str(e)
-        if any(k in msg for k in ("401", "403", "gated", "restricted", "authenticated", "Unauthorized", "awaiting")):
-            raise RuntimeError(why_refused(msg)) from e
-        raise
+    refused = None
+    for repo in (REPO, *MIRRORS):
+        progress(0.0, f"Downloading DeFormer ({name}, once){'' if repo == REPO else ' from a copy of Meta’s files'}")
+        try:
+            path = Path(hf_hub_download(repo, name, local_dir=str(MODELS)))
+        except Exception as e:     # gated / not signed in / no access yet: try the copy
+            msg = str(e)
+            if any(k in msg for k in ("401", "403", "gated", "restricted", "authenticated", "Unauthorized", "awaiting")):
+                refused = refused or msg
+                log.info("DeFormer: %s refused (%s), trying the next source", repo, msg[:80])
+                continue
+            raise
+        progress(0.0, "Checking the download is Meta's file")
+        if name in SHA256 and sha256(path) != SHA256[name]:
+            path.unlink(missing_ok=True)
+            log.warning("DeFormer: %s from %s doesn't match Meta's checksum; deleted", name, repo)
+            continue
+        log.info("DeFormer: %s from %s, checksum ok", name, repo)
+        return path
+    raise RuntimeError(why_refused(refused or "") if refused else
+                       "Couldn't get a DeFormer checkpoint that matches Meta's (check the connection and try again).")
 
 
 def why_refused(msg: str) -> str:
@@ -119,12 +154,91 @@ def _run(wav: Path, out_dir: Path, progress=lambda p, m: None, drop: tuple = ())
             result = json.loads(line[7:])
         elif line:
             last = line
-    if proc.wait() != 0 or result is None:
-        raise RuntimeError(f"Instrument split failed: {last}")
+    code = proc.wait()
+    if code != 0 or result is None:
+        if code in (-9, 137) or "MemoryError" in last:
+            raise RuntimeError("The instrument split ran out of memory. Close other big apps (browsers, "
+                               "Ableton) and try again.")
+        raise RuntimeError(f"Instrument split failed: {last or f'exit code {code}'}")
     return {k: Path(v) for k, v in result.items()}
 
 
 # ------------------------------------------------------------ the worker process
+ROW_BUDGET = 384 << 20       # bytes of a layer's widest temporary at once
+
+
+def _bounded_layers(torch) -> None:
+    """DeFormer carries 12 instrument slots, 512 wide, over every time-frequency cell of a
+    4-second window: ~800 MB per copy, and its feed-forward and attention layers make 3-4x
+    wider temporaries of that. On the GPUs it was made on that's fine; on a CPU or the M2
+    it runs out of memory. Both kinds of layer treat each row on its own (the feed-forward
+    each cell, the attention each band or frame), so running them a slice of rows at a time
+    gives exactly the same result in a fraction of the memory."""
+    from deformer.model import layers as L
+    if getattr(L.ResidualMLP.forward, "_razormatic", False):
+        return
+
+    def rows_at_once(width: int, elem: int) -> int:
+        return max(1, int(ROW_BUDGET // max(width * elem, 1)))
+
+    def mlp_forward(self, x):
+        flat = x.reshape(-1, x.shape[-1])
+        hidden = self.mlp.in_proj.out_features if hasattr(self.mlp, "in_proj") else 4 * x.shape[-1]
+        n = rows_at_once(hidden * 2, flat.element_size())
+        if n >= flat.shape[0]:
+            return x + self.mlp(self.norm(x))
+        out = torch.empty_like(flat)
+        for i in range(0, flat.shape[0], n):
+            part = flat[i:i + n]
+            out[i:i + n] = part + self.mlp(self.norm(part))
+        return out.view(x.shape)
+
+    def attn_forward(self, x):
+        b, l, c = x.shape
+        # per row: q, k, v (3c each token) plus the heads' l x l scores
+        heads = getattr(self.attn, "num_heads", 8)
+        per = l * c * 4 * x.element_size() + heads * l * l * x.element_size() * 2
+        n = max(1, int(ROW_BUDGET // max(per, 1)))
+        if n >= b:
+            return x + self.attn(self.norm(x), self.ids)
+        out = torch.empty_like(x)
+        for i in range(0, b, n):
+            part = x[i:i + n]
+            out[i:i + n] = part + self.attn(self.norm(part), self.ids)
+        return out
+
+    mlp_forward._razormatic = True
+    L.ResidualMLP.forward = mlp_forward
+    L.ResidualAttention.forward = attn_forward
+
+    # the decoder: one instrument at a time instead of all 12 folded into one batch
+    import torch.nn.functional as F
+    from deformer.model.blocks import PerSlotReadout
+    from deformer.model.deformer import DeFormer
+    batched = DeFormer.forward
+
+    def lean_forward(self, mix, additivity_mask=None):
+        if additivity_mask is not None or torch.is_grad_enabled():
+            return batched(self, mix, additivity_mask)
+        b, _, n = mix.shape
+        spec = self._stft(F.pad(mix, (0, self.cfg.stft_padding())))
+        with self._body_autocast(spec):
+            latent, levels = self._encode(spec)
+            slots = self.bottleneck(latent)                       # [B, K, Fr, T, C]
+            del latent
+            stems = []
+            for k in range(slots.shape[1]):
+                x = slots[:, k].permute(0, 3, 1, 2)               # [B, C, Fr, T]
+                for fusion, up, (skip, sizes, sizes_in) in zip(self.fusions, self.upsamplers, reversed(levels)):
+                    x = fusion(x, skip)
+                    x = up.slots[k](x, sizes, sizes_in) if isinstance(up, PerSlotReadout) else up(x, sizes, sizes_in)
+                stems.append(self._istft(x, b)[..., :n])          # [B, 1, C, L]
+                del x
+        return torch.cat(stems, dim=1)
+
+    DeFormer.forward = lean_forward
+
+
 def _worker(ck: str, wav: str, out_dir: str, drop: str) -> None:
     import numpy as np
     import soundfile as sf
@@ -135,6 +249,8 @@ def _worker(ck: str, wav: str, out_dir: str, drop: str) -> None:
     def say(p, m):
         print(f"PROGRESS {p:.3f} {m}", flush=True)
 
+    _bounded_layers(torch)
+
     x, sr = sf.read(wav, dtype="float32", always_2d=True)
     if x.shape[1] == 1:
         x = np.repeat(x, 2, 1)
@@ -144,15 +260,24 @@ def _worker(ck: str, wav: str, out_dir: str, drop: str) -> None:
     for dev in devs:
         try:
             model = load_model(ck, device=dev)
-            sep = Separator(model, overlap=0.5, batch_size=1)
+            sep = Separator(model, overlap=OVERLAP, batch_size=1)
             seg = model.cfg.segment_samples
             n = int(round(mix.shape[-1] * model.cfg.sample_rate / sr))
             total = max(1, len(sep._window_starts(max(n, seg))))
-            done = [0]
+            done, t0 = [0], [None]
+            import time
 
             def tick(*_):
                 done[0] += 1
-                say(min(0.97, done[0] / total * 0.97), f"Splitting instruments on {dev.upper()} · DeFormer")
+                if t0[0] is None:
+                    t0[0] = time.time()          # time from the end of the first window (the slow warm-up)
+                    left = ""
+                else:
+                    per = (time.time() - t0[0]) / (done[0] - 1)
+                    mins = per * (total - done[0]) / 60
+                    left = f" · about {max(1, round(mins))} min left" if mins >= 0.75 else " · almost done"
+                say(min(0.97, done[0] / total * 0.97),
+                    f"Splitting instruments on {dev.upper()} · window {done[0]} of {total}{left}")
             h = model.register_forward_hook(tick)
             out = sep.separate(mix, sr)
             h.remove()

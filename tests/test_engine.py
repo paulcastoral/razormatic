@@ -635,7 +635,7 @@ def test_instrument_split_lanes_add_up(tmp_path, monkeypatch):
     monkeypatch.setattr(instsep, "MODELS", tmp_path)
     torch.manual_seed(0)
     deformer.export_checkpoint(deformer.DeFormer(deformer.DeFormerConfig(dims=[4, 16, 32, 64], slot_width=32, n_demix_layers=1)),
-                               tmp_path / "deformer_m.pt")
+                               tmp_path / instsep.SIZES[instsep.size()])
     sr = 44100
     t = np.arange(sr * 5) / sr
     x = np.stack([0.3 * np.sin(2 * np.pi * 220 * t)] * 2, 1).astype(np.float32)
@@ -749,3 +749,57 @@ def test_import_folder_to_library(tmp_path, monkeypatch):
     assert Path(it["lib_path"]).parent.name == "snare"
     libimport.remove(it["id"])
     assert (pack / "DP_Kick_01.wav").exists() and library.get(it["id"]) is None
+
+
+def test_deformer_download_falls_back_and_checks_sha(tmp_path, monkeypatch):
+    """Meta's repo gated -> the copy; a file that doesn't match Meta's SHA-256 is thrown away."""
+    import hashlib
+    import pytest
+    huggingface_hub = pytest.importorskip("huggingface_hub")
+    from razormatic import instsep
+    monkeypatch.setattr(instsep, "MODELS", tmp_path)
+    name = instsep.SIZES[instsep.size()]
+    good = b"meta's weights"
+    monkeypatch.setitem(instsep.SHA256, name, hashlib.sha256(good).hexdigest())
+    served = {"facebook/DeFormer": None, "TechnoBaptist/DeFormer": good}
+    asked = []
+
+    def fake_download(repo, filename, local_dir):
+        asked.append(repo)
+        if served[repo] is None:
+            raise RuntimeError("403 Client Error: gated repo, awaiting a review")
+        p = Path(local_dir) / filename
+        p.write_bytes(served[repo])
+        return str(p)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", fake_download)
+    assert instsep.checkpoint().read_bytes() == good and asked == ["facebook/DeFormer", "TechnoBaptist/DeFormer"]
+    (tmp_path / name).unlink()
+    served["TechnoBaptist/DeFormer"] = b"something else"
+    with pytest.raises(RuntimeError):
+        instsep.checkpoint()
+    assert not (tmp_path / name).exists()          # the mismatched file isn't left behind
+
+
+def test_deformer_lean_inference_is_exact():
+    """Slicing the layers and decoding one instrument at a time gives exactly Meta's output."""
+    import pytest
+    deformer = pytest.importorskip("deformer")
+    import torch
+    from razormatic import instsep
+    torch.manual_seed(0)
+    m = deformer.DeFormer(deformer.DeFormerConfig(dims=[4, 16, 32, 64], slot_width=32, n_demix_layers=2)).eval()
+    with torch.no_grad():
+        for p in m.parameters():
+            p.add_(torch.randn_like(p) * 0.02)       # the zero-initialised layers get real weights
+    x = torch.randn(2, 2, m.cfg.segment_samples) * 0.1
+    with torch.inference_mode():
+        ref = m(x)
+    old = instsep.ROW_BUDGET
+    instsep.ROW_BUDGET = 1 << 16                      # tiny slices: every sliced path runs
+    try:
+        instsep._bounded_layers(torch)
+        with torch.inference_mode():
+            out = m(x)
+    finally:
+        instsep.ROW_BUDGET = old
+    assert out.shape == ref.shape and torch.equal(out, ref)

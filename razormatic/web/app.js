@@ -173,6 +173,49 @@ function drawWave(canvas, wave, t0, t1, opts = {}) {
   }
 }
 
+// the Sampler's waveform, colored by sound: each column's balance of lows / mids / highs,
+// measured against this sample's own average (so a vocal shows its warm vowels and bright "s"
+// sounds as different colors, not just one green), mapped warm orange -> green -> violet
+function drawSpectral(canvas, wave, t0, t1, opts = {}) {
+  const { ctx, w, h } = fit(canvas);
+  ctx.fillStyle = opts.bg || "#07090d"; ctx.fillRect(0, 0, w, h);
+  if (!wave) return;
+  const M = opts.map || ((t) => t), ps = wave.per_second, n = wave.peak.length, mid = h / 2;
+  const cols = [];
+  let avg = [0, 0, 0], cnt = 0, top = 1;
+  for (let x = 0; x < w; x++) {
+    const ta = M(t0 + (x / w) * (t1 - t0)), tb = M(t0 + ((x + 1) / w) * (t1 - t0));
+    let a = Math.floor(ta * ps), b = Math.max(a + 1, Math.ceil(tb * ps));
+    a = Math.max(0, a); b = Math.min(n, b);
+    if (ta < 0 || a >= n || b <= a) { cols.push(null); continue; }
+    let pk = 0, lo = 0, mi = 0, hi = 0;
+    for (let i = a; i < b; i++) { pk = Math.max(pk, wave.peak[i]); lo += wave.low[i]; mi += wave.mid[i]; hi += wave.high[i]; }
+    cols.push([pk, lo, mi, hi]);
+    if (pk > 8) { avg[0] += lo; avg[1] += mi; avg[2] += hi; cnt++; }
+    top = Math.max(top, pk);
+  }
+  avg = avg.map((v) => (cnt ? v / cnt : 1) || 1);
+  const gain = (opts.gain ?? 1) * Math.min(4, 230 / top);        // fill the height, like the mockup
+  for (let x = 0; x < w; x++) {
+    const c = cols[x];
+    if (!c) continue;
+    const [pk, lo, mi, hi] = c;
+    const l = lo / avg[0], m = mi / avg[1], hh = hi / avg[2], sum = l + m + hh || 1;
+    const pos = (m * 0.5 + hh * 1.0) / sum;                       // 0 = all lows, 1 = all highs
+    const hue = 22 + pos * 250;                                    // orange -> green -> blue/violet
+    const amp = Math.min(1, (pk / 255) * gain) * (h * 0.46);
+    if (amp < 0.5) continue;
+    const g = ctx.createLinearGradient(0, mid - amp, 0, mid + amp);
+    g.addColorStop(0, `hsla(${hue},90%,58%,0.85)`);
+    g.addColorStop(0.5, `hsla(${hue},100%,84%,1)`);
+    g.addColorStop(1, `hsla(${hue},90%,58%,0.85)`);
+    ctx.fillStyle = g;
+    ctx.fillRect(x, mid - amp, 1, amp * 2);
+  }
+  // the bright center line the mockup has
+  ctx.fillStyle = "rgba(255,255,255,0.10)"; ctx.fillRect(0, Math.round(mid) - 1, w, 2);
+}
+
 function drawGridLines(canvas, t0, t1, bpm, bar1, opts = {}) {
   const { ctx, w, h } = fit(canvas);
   const per = 60 / bpm, px = (t) => ((t - t0) / (t1 - t0)) * w;
@@ -2457,7 +2500,7 @@ function drawSampleWave() {
   if (!SM.data) return;
   const wrap = $("#sWrap"), dur = sDur(), p = sp(), [v0, v1] = sView();
   const c = layer(wrap, "w");
-  drawWave(c, SM.data.wave, v0, v1);
+  drawSpectral(c, SM.data.wave, v0, v1);
   drawSampleGrid(layer(wrap, "g"), v0, v1);
   const { ctx, w, h } = fit(layer(wrap, "o"));
   const x = (t) => ((t - v0) / (v1 - v0)) * w, a = x(p.start || 0), b = x(p.end || dur);
@@ -2964,7 +3007,7 @@ function drawCtx() {
   if (!SM.open || S.loaded !== S.project.id) return;
   const lane = ctxLane(), wrap = $("#sCtxWrap"), T = arrTotal(), smp = SM.data && SM.data.sample;
   const wave = S.waves[lane] || S.waves.mix;
-  drawWave(layer(wrap, "w"), wave, 0, T, { bg: "#0b0b0c", map: (t) => arrMap(t, lane), gain: 1 });
+  drawSpectral(layer(wrap, "w"), wave, 0, T, { bg: "#0d1017", map: (t) => arrMap(t, lane), gain: 0.8 });
   const { ctx, w, h } = fit(layer(wrap, "o"));
   const x = (t) => (t / T) * w;
   // sections along the top
@@ -3494,7 +3537,7 @@ async function previewHarvest(it) {
 }
 function drawHarvestPreview() {
   const it = HV.prev, wrap = $("#sWrap");
-  drawWave(layer(wrap, "w"), S.waves[it.lane] || S.waves.mix, it.t0, it.t1, { map: (t) => arrMap(t, it.lane), gain: 1 });
+  drawSpectral(layer(wrap, "w"), S.waves[it.lane] || S.waves.mix, it.t0, it.t1, { map: (t) => arrMap(t, it.lane) });
   const o = S.project.out;
   drawGridLines(layer(wrap, "g"), it.t0, it.t1, o.bpm, o.bar1, { labels: true });
   const { ctx, w, h } = fit(layer(wrap, "o"));
@@ -3586,5 +3629,13 @@ $$("#instOn button").forEach((b) => (b.onclick = async () => {
   await loadInstWhere();
 }));
 loadInstWhere();
+
+$("#sGenKit").onclick = async () => {
+  try {
+    if (!HV.items) await scanHarvest();
+    if (!HV.items || !hvAll().length) return flash("Nothing clear enough in this song to build a kit from");
+    await keepBest();
+  } catch (e) { alertErr(e); }
+};
 
 showHome().catch(alertErr);

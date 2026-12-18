@@ -71,7 +71,16 @@ app = modal.App(APP, image=image)
 
 @app.function(gpu=GPU, timeout=1800, scaledown_window=120)
 def split(flac: bytes, size: str = "s"):
-    """FLAC in; yields ("progress", done, total) as it goes, then ("result", {slot: FLAC bytes}, sr)."""
+    """FLAC in; yields ("progress", done, total) as it goes, then ("result", {slot: FLAC bytes}, sr).
+    A failure comes back as ("error", text) with the real reason."""
+    yield from separate(flac, f"/models/deformer_{size}.pt", "cuda", BATCH)
+
+
+def separate(flac: bytes, checkpoint: str, device: str, batch: int):
+    """The work itself, apart from Modal so it can be tested anywhere (a tiny model on a CPU)."""
+    import threading
+    import traceback
+
     import numpy as np
     import soundfile as sf
     import torch
@@ -81,33 +90,43 @@ def split(flac: bytes, size: str = "s"):
     x, sr = sf.read(io.BytesIO(flac), dtype="float32", always_2d=True)
     if x.shape[1] == 1:
         x = np.repeat(x, 2, 1)
-    model = load_model(f"/models/deformer_{size}.pt", device="cuda")
-    sep = Separator(model, overlap=OVERLAP, batch_size=BATCH)
+    model = load_model(checkpoint, device=device)
+    sep = Separator(model, overlap=OVERLAP, batch_size=batch)
     seg = model.cfg.segment_samples
     n = int(round(x.shape[0] * model.cfg.sample_rate / sr))
-    total = max(1, len(sep._window_starts(max(n, seg))))
+    total = max(1, -(-len(sep._window_starts(max(n, seg))) // batch))     # batches, not windows
     done = [0]
-    updates = []
-    model.register_forward_hook(lambda *_: (done.__setitem__(0, done[0] + BATCH), updates.append(min(done[0], total))))
 
-    # the separation runs in a thread so progress can be sent while it works
-    import threading
+    def count(module, args, output):      # must return None: a forward hook's return value
+        done[0] += 1                        # replaces the model's output
+
+    model.register_forward_hook(count)
     box = {}
-    th = threading.Thread(target=lambda: box.update(out=sep.separate(torch.from_numpy(np.ascontiguousarray(x.T)), sr)))
+
+    def work():
+        try:
+            box["out"] = sep.separate(torch.from_numpy(np.ascontiguousarray(x.T)), sr)
+        except Exception:
+            box["error"] = traceback.format_exc()
+
+    th = threading.Thread(target=work)      # in a thread, so progress can be sent while it works
     th.start()
     sent = 0
     while th.is_alive():
         th.join(1.0)
-        if updates and updates[-1] != sent:
-            sent = updates[-1]
-            yield ("progress", sent, total)
+        if done[0] != sent:
+            sent = done[0]
+            yield ("progress", min(sent, total), total)
     if "out" not in box:
-        raise RuntimeError("DeFormer failed on the GPU")
+        yield ("error", box.get("error", "DeFormer stopped without a result"))
+        return
     stems = {}
     for slot, y in box["out"].items():
+        y = y.float().cpu().numpy().T.astype(np.float32)
+        gain = max(1.0, float(np.max(np.abs(y))) if y.size else 1.0)   # FLAC can't hold > 1.0: scale for the trip
         buf = io.BytesIO()
-        sf.write(buf, y.numpy().T.astype(np.float32), sr, format="FLAC", subtype="PCM_24")
-        stems[slot] = buf.getvalue()
+        sf.write(buf, y / gain, sr, format="FLAC", subtype="PCM_24")
+        stems[slot] = (buf.getvalue(), gain)
     yield ("result", stems, sr)
 
 
@@ -124,21 +143,32 @@ def available() -> tuple[bool, str]:
         return False, f"Modal isn't installed ({e}). Run `uv sync` in the Razormatic folder."
 
 
+def code_version() -> str:
+    """A fingerprint of this file: when it changes, the app on Modal is redeployed."""
+    import hashlib
+    return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]
+
+
 def _function(progress):
-    """The deployed split function, deploying the app the first time (or after an update)."""
+    """The deployed split function, deploying the app the first time and after an update."""
     from modal.exception import NotFoundError
-    try:
-        fn = modal.Function.from_name(APP, "split")
-        fn.hydrate()
-        return fn
-    except NotFoundError:
-        pass
-    progress(0.02, "Setting up the cloud GPU (first time only: building the image, a few minutes)")
+
+    from . import settings
+    current = settings.get("cloud_deployed") == code_version()
+    if current:
+        try:
+            fn = modal.Function.from_name(APP, "split")
+            fn.hydrate()
+            return fn
+        except NotFoundError:
+            pass
+    progress(0.02, "Setting up the cloud GPU (first time, or after an update: a few minutes)")
     r = subprocess.run([sys.executable, "-m", "modal", "deploy", str(Path(__file__).resolve())],
                        capture_output=True, text=True, timeout=1800)
     if r.returncode != 0:
         tail = (r.stderr or r.stdout).strip().splitlines()[-3:]
         raise RuntimeError("Couldn't set up the cloud GPU: " + " ".join(tail))
+    settings.update(cloud_deployed=code_version())
     fn = modal.Function.from_name(APP, "split")
     fn.hydrate()
     return fn
@@ -164,11 +194,17 @@ def run(wav: Path, out_dir: Path, progress=lambda p, m: None, drop: tuple = ()) 
     for msg in fn.remote_gen(buf.getvalue(), instsep.size()):
         if msg[0] == "progress":
             _, done, total = msg
-            progress(0.05 + 0.85 * done / total, f"Splitting instruments on a cloud {GPU} · window {done} of {total}")
+            progress(0.05 + 0.85 * done / total, f"Splitting instruments on a cloud {GPU} · {done} of {total}")
         elif msg[0] == "result":
             _, stems, out_sr = msg
+        elif msg[0] == "error":
+            last = [l for l in msg[1].strip().splitlines() if l.strip()][-1:]
+            raise RuntimeError(f"DeFormer failed on the cloud GPU: {last[0] if last else msg[1]}\n\n{msg[1][-1500:]}")
     if stems is None:
         raise RuntimeError("The cloud GPU didn't send the stems back")
     progress(0.93, "Writing instrument stems")
-    arrays = {slot: sf.read(io.BytesIO(b), dtype="float32", always_2d=True)[0] for slot, b in stems.items()}
+    arrays = {}
+    for slot, v in stems.items():
+        data, gain = v if isinstance(v, (tuple, list)) else (v, 1.0)
+        arrays[slot] = sf.read(io.BytesIO(data), dtype="float32", always_2d=True)[0] * gain
     return instsep.write_stems(x, out_sr, arrays, out_dir, drop)

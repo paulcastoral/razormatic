@@ -842,8 +842,47 @@ def test_instrument_split_on_the_cloud(tmp_path, monkeypatch):
     files = instsep.run(tmp_path / "in.wav", tmp_path / "out", lambda p, m: seen.append(m))
     assert sent == {"n": len(mix), "sr": sr, "size": instsep.size()}
     assert set(files) == {"horns", "bass"}                       # silent strings dropped, nothing left over
-    assert any("window 3 of 3" in m for m in seen)
+    assert any("3 of 3" in m for m in seen)
     y, _ = sf.read(files["horns"])
     assert np.max(np.abs(y[:, 0] - horn)) < 1e-4                 # 24-bit round trip
     settings.update(instruments_on="mac")
     assert settings.get("instruments_on") == "mac"
+
+
+def test_cloud_gpu_code_runs_and_reports_errors(tmp_path):
+    """The code that runs on the cloud GPU, on a CPU with a tiny model: progress, every slot back
+    unclipped, and a failure sent back as its real error (not 'failed')."""
+    import io
+    import pytest
+    deformer = pytest.importorskip("deformer")
+    pytest.importorskip("modal")
+    import soundfile as sf
+    import torch
+    from razormatic import cloudsep
+    torch.manual_seed(0)
+    m = deformer.DeFormer(deformer.DeFormerConfig(dims=[4, 16, 32, 64], slot_width=32, n_demix_layers=1))
+    with torch.no_grad():
+        for p in m.parameters():
+            p.add_(torch.randn_like(p) * 0.02)
+    deformer.export_checkpoint(m, tmp_path / "tiny.pt")
+    sr = 44100
+    t = np.arange(sr * 9) / sr
+    x = np.stack([0.3 * np.sin(2 * np.pi * 220 * t)] * 2, 1).astype(np.float32)
+    b = io.BytesIO()
+    sf.write(b, x, sr, format="FLAC", subtype="PCM_24")
+    msgs = list(cloudsep.separate(b.getvalue(), str(tmp_path / "tiny.pt"), "cpu", 2))
+    assert [m[0] for m in msgs[:-1]] and all(m[0] == "progress" for m in msgs[:-1])
+    kind, stems, osr = msgs[-1]
+    assert kind == "result" and osr == sr and len(stems) == 12
+    data, gain = stems["drums"]
+    assert gain >= 1.0 and len(sf.read(io.BytesIO(data))[0]) == len(x)
+
+
+    # a failure inside the separation comes back as ("error", traceback)
+    orig = deformer.Separator.separate
+    deformer.Separator.separate = lambda self, *a, **k: (_ for _ in ()).throw(RuntimeError("CUDA out of memory"))
+    try:
+        out = list(cloudsep.separate(b.getvalue(), str(tmp_path / "tiny.pt"), "cpu", 2))
+    finally:
+        deformer.Separator.separate = orig
+    assert out[-1][0] == "error" and "CUDA out of memory" in out[-1][1]

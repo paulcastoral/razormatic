@@ -1,6 +1,6 @@
 """razormatic command line.
 
-  razormatic                 open the app in your browser
+  razormatic                 open the app in its own window (--browser: a browser tab)
   razormatic analyze FILE    print tempo, bar 1, drift and key
   razormatic warp FILE       write FILE (Razor grid).wav warped to a fixed grid
   razormatic stems FILE      split FILE into drums / bass / vocals / other
@@ -19,10 +19,51 @@ def _cmd_app(args):
     import uvicorn
 
     url = f"http://127.0.0.1:{args.port}"
-    print(f"Razormatic is running at {url}  (Ctrl-C to quit)")
-    if not args.no_browser:
-        threading.Timer(1.2, lambda: webbrowser.open(url)).start()
-    uvicorn.run("razormatic.server:app", host="127.0.0.1", port=args.port, log_level="warning")
+    if args.no_browser or args.browser or not _have_window():
+        print(f"Razormatic is running at {url}  (Ctrl-C to quit)")
+        if not args.no_browser:
+            threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+        uvicorn.run("razormatic.server:app", host="127.0.0.1", port=args.port, log_level="warning")
+        return
+    _run_window(url, args.port)
+
+
+def _have_window() -> bool:
+    try:
+        import webview  # noqa: F401  (pywebview)
+        return True
+    except ImportError:
+        return False
+
+
+def _run_window(url: str, port: int) -> None:
+    """Razormatic in its own Mac window (no tabs, no address bar): the server runs alongside,
+    and closing the window quits."""
+    import os
+    import socket
+    import time
+
+    import uvicorn
+    import webview
+
+    server = uvicorn.Server(uvicorn.Config("razormatic.server:app", host="127.0.0.1", port=port, log_level="warning"))
+    threading.Thread(target=server.run, daemon=True, name="razormatic-server").start()
+    for _ in range(150):                    # wait for the server (up to ~15 s on a cold start)
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            break
+        except OSError:
+            time.sleep(0.1)
+    print(f"Razormatic is open in its own window (also at {url}). Close the window to quit.")
+    try:
+        webview.settings["ALLOW_DOWNLOADS"] = True      # the stem / export download links
+    except Exception:
+        pass
+    webview.create_window("Razormatic", url, width=1480, height=920, min_size=(1100, 680),
+                          background_color="#0b0b0c", text_select=False)
+    webview.start()
+    server.should_exit = True
+    os._exit(0)                             # the player and job threads go with the window
 
 
 def _progress(p, m):
@@ -77,7 +118,8 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd")
     a = sub.add_parser("app", help="open the app (default)")
     a.add_argument("--port", type=int, default=8765)
-    a.add_argument("--no-browser", action="store_true")
+    a.add_argument("--no-browser", action="store_true", help="just run the server")
+    a.add_argument("--browser", action="store_true", help="open in a browser tab instead of its own window")
     a.set_defaults(fn=_cmd_app)
     b = sub.add_parser("analyze", help="tempo, bar 1, drift and key")
     b.add_argument("file")

@@ -29,6 +29,8 @@ dependencies = [
     "huggingface_hub>=0.34",       # 0.34+ has the `hf` command
     # smart labeler: LAION-CLAP (laion/larger_clap_music_and_speech, Apache-2.0); 5.x mis-loads some CLAP checkpoints
     "transformers>=4.45,<5",
+    # its own window instead of a browser tab (razormatic app --browser still works)
+    "pywebview>=5.0; sys_platform == 'darwin'",
 ]
 
 [project.optional-dependencies]

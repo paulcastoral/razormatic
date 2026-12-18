@@ -21,6 +21,28 @@ def _click(sr: int, freq: float, ms: float = 25) -> np.ndarray:
     return (np.sin(2 * np.pi * freq * t) * np.exp(-t * 160)).astype(np.float32) * 0.6
 
 
+def _system_output():
+    """The Mac's current sound output (its CoreAudio device id), so a change can be noticed.
+    None where that can't be asked (not a Mac): then only a stream that stops is noticed."""
+    import sys
+    if sys.platform != "darwin":
+        return None
+    try:
+        import ctypes
+        ca = ctypes.CDLL("/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
+
+        class Addr(ctypes.Structure):
+            _fields_ = [("sel", ctypes.c_uint32), ("scope", ctypes.c_uint32), ("elem", ctypes.c_uint32)]
+        cc = lambda s: int.from_bytes(s.encode(), "big")
+        addr = Addr(cc("dOut"), cc("glob"), 0)       # default output device, global scope, main element
+        dev, size = ctypes.c_uint32(0), ctypes.c_uint32(4)
+        if ca.AudioObjectGetPropertyData(1, ctypes.byref(addr), 0, None, ctypes.byref(size), ctypes.byref(dev)) != 0:
+            return None
+        return dev.value
+    except Exception:
+        return None
+
+
 class Player:
     pv = None          # sampler preview (class defaults so a bare Player still works)
     pv_pos = 0
@@ -46,17 +68,98 @@ class Player:
         self.error = None
         self.sr = audio.SR
         self._hi, self._lo = _click(self.sr, 1600), _click(self.sr, 1000)
-        try:
-            import sounddevice as sd
-            self.stream = sd.OutputStream(samplerate=self.sr, channels=2, dtype="float32", blocksize=1024, callback=self._cb)
-            self.stream.start()
-        except Exception as e:
-            self.error = str(e)
-            log.warning("no audio output (%s); the browser will play instead", e)
+        self.choice: str | None = None      # a device the user picked by name; None = follow the Mac's output
+        self.device_name = None
+        self._sys_out = _system_output()
+        self._open()
+        # headphones in or out, AirPods connecting, a device asleep: reopen on the new output
+        threading.Thread(target=self._watch, daemon=True, name="razormatic-output").start()
 
     @property
     def available(self) -> bool:
         return self.stream is not None
+
+    # ------------------------------------------------------------ the output device
+    def _open(self, refresh: bool = False) -> bool:
+        """(Re)open the output stream on the chosen device, or the Mac's current output."""
+        try:
+            import sounddevice as sd
+        except Exception as e:
+            self.error = str(e)
+            log.warning("no audio output (%s); the browser will play instead", e)
+            return False
+        old, self.stream = self.stream, None
+        if old is not None:
+            try:
+                old.abort(ignore_errors=True)
+                old.close(ignore_errors=True)
+            except Exception:
+                pass
+        if refresh:          # PortAudio only sees devices that existed when it started: look again
+            try:
+                sd._terminate()
+                sd._initialize()
+            except Exception as e:
+                log.warning("couldn't refresh audio devices: %s", e)
+        device = None
+        if self.choice:
+            match = [i for i, d in enumerate(sd.query_devices()) if d["name"] == self.choice and d["max_output_channels"] >= 2]
+            device = match[0] if match else None
+        try:
+            st = sd.OutputStream(samplerate=self.sr, channels=2, dtype="float32", blocksize=1024, callback=self._cb,
+                                 device=device)
+            st.start()
+            idx = device if device is not None else sd.default.device[1]
+            self.device_name = sd.query_devices(idx)["name"] if idx is not None and idx >= 0 else "default output"
+            self.stream, self.error = st, None
+            log.info("audio out: %s", self.device_name)
+            return True
+        except Exception as e:
+            self.error = str(e)
+            log.warning("no audio output (%s); the browser will play instead", e)
+            return False
+
+    def _watch(self):
+        import time
+        tick = 0
+        while True:
+            time.sleep(1.0)
+            tick += 1
+            try:
+                now = _system_output()
+                dead = self.stream is not None and not self.stream.active
+                retry = self.stream is None and now is not None and tick % 10 == 0     # no output: try again now and then
+                if (now != self._sys_out and not self.choice) or dead or retry:
+                    self._sys_out = now
+                    log.info("audio output changed: reopening")
+                    self._open(refresh=True)
+            except Exception as e:      # never let the watcher die
+                log.warning("output watcher: %s", e)
+
+    def outputs(self) -> dict:
+        try:
+            import sounddevice as sd
+            names = [d["name"] for d in sd.query_devices() if d["max_output_channels"] >= 2]
+        except Exception:
+            names = []
+        return {"devices": list(dict.fromkeys(names)), "current": self.device_name, "choice": self.choice,
+                "available": self.available, "error": self.error}
+
+    def set_output(self, name: str | None) -> dict:
+        """Play through this device by name (None / "": follow the Mac's sound output)."""
+        self.choice = name or None
+        self._sys_out = _system_output()
+        self._open(refresh=True)
+        return self.outputs()
+
+    def test_tone(self):
+        """A short two-note chime through the current output."""
+        t = np.arange(int(0.18 * self.sr)) / self.sr
+        env = np.exp(-t * 14)[:, None]
+        a = np.sin(2 * np.pi * 660 * t)[:, None] * env
+        b = np.sin(2 * np.pi * 990 * t)[:, None] * env
+        tone = (np.concatenate([a, b]) * 0.3).repeat(2, axis=1).astype(np.float32)
+        self.preview(tone, loop=False)
 
     def load(self, key: str, files: dict, grid: tuple[float, float]):
         """Load a song's lanes. Reloading the same song (after an edit) keeps it playing."""
@@ -147,6 +250,7 @@ class Player:
     def status(self) -> dict:
         with self.lock:
             return {"available": self.available, "playing": self.playing, "pos": self.pos / self.sr,
+                    "output": self.device_name,
                 "loop": [self.loop[0] / self.sr, self.loop[1] / self.sr] if self.loop else None,
                     "duration": self.length / self.sr, "loaded": self.loaded, "click": self.click, "error": self.error,
                     "preview": {"pos": self.pv_pos / self.sr, "len": len(self.pv) / self.sr, "loop": self.pv_loop}

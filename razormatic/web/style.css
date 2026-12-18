@@ -446,3 +446,22 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 .sampler.previewing .sMain > .row:first-child{display:none}
 .hItem .hplay{width:24px;padding:0}
 .hItem .hplay.on{background:var(--accent);color:#141518;border-color:var(--accent)}
+
+/* sound output picker */
+.outwrap{position:relative}
+#outBtn{max-width:220px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#outBtn.warn{border-color:#ff8a7a;color:#ff8a7a}
+.outmenu{position:absolute;right:0;top:32px;z-index:50;min-width:240px;background:var(--panel);border:1px solid var(--line2);border-radius:8px;padding:6px;display:flex;flex-direction:column;gap:2px;box-shadow:0 8px 30px rgba(0,0,0,.5)}
+.outmenu .k{font-size:10px;letter-spacing:.08em;color:var(--dim);padding:4px 8px}
+.outmenu button{border:0;background:transparent;color:var(--ink);text-align:left;padding:6px 8px;border-radius:5px;font-size:12px;cursor:pointer}
+.outmenu button:hover{background:var(--panel2)}
+.outmenu button.on{color:var(--accent)}
+.outmenu button.on::before{content:"✓ "}
+.outmenu .sep{height:1px;background:var(--line);margin:4px 0}
+.outmenu .err{color:#ff8a7a;font-size:11px;padding:4px 8px}
+
+/* grid screen on a short window: the side columns scroll, Warp & split stays in view */
+.colL,.colR{min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.colR > *{flex:none}
+.colR > .spacer{flex:1 1 0}
+#gGo{position:sticky;bottom:0;z-index:2;box-shadow:0 -12px 18px 6px var(--bg, #0b0b0c)}

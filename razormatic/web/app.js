@@ -3479,4 +3479,40 @@ $("#hPrevPlay").onclick = () => {
 $("#hPrevKeep").onclick = () => { const it = HV.prev; if (it) keepHarvest([it]).catch(alertErr); };
 $("#hPrevClose").onclick = () => endPreview();
 
+// ------------------------------------------------------------ sound output: which device, and a test chime
+async function refreshOutput() {
+  try {
+    const r = await api("GET", "/api/player/output");
+    $("#outName").textContent = r.available ? (r.current || "default") : "browser";
+    $("#outBtn").classList.toggle("warn", !r.available);
+    $("#outBtn").title = r.available ? `Playing through ${r.current}${r.choice ? "" : " (following the Mac's sound output)"}` :
+      `Razormatic can't reach a sound output (${r.error || "no device"}), so the browser plays instead`;
+    return r;
+  } catch (e) { return null; }
+}
+async function openOutMenu() {
+  const menu = $("#outMenu");
+  if (!menu.classList.contains("hidden")) { menu.classList.add("hidden"); return; }
+  const r = await refreshOutput();
+  if (!r) return;
+  menu.innerHTML = `
+    <div class="k">SOUND OUTPUT</div>
+    <button data-dev="" class="${r.choice ? "" : "on"}">Follow the Mac's output${!r.choice && r.current ? ` · ${esc(r.current)}` : ""}</button>
+    ${r.devices.map((d) => `<button data-dev="${esc(d)}" class="${r.choice === d ? "on" : ""}">${esc(d)}</button>`).join("")}
+    <div class="sep"></div>
+    <button id="outTest">▶ Test sound</button>
+    ${r.error ? `<div class="err">${esc(r.error)}</div>` : ""}`;
+  menu.classList.remove("hidden");
+  menu.querySelectorAll("[data-dev]").forEach((b) => (b.onclick = async () => {
+    await api("POST", "/api/player/output", { name: b.dataset.dev }).catch(alertErr);
+    await refreshOutput(); menu.classList.add("hidden");
+    flash(`Sound: ${$("#outName").textContent}`);
+  }));
+  $("#outTest").onclick = () => api("POST", "/api/player/output", { test: true }).catch(alertErr);
+}
+$("#outBtn").onclick = (e) => { e.stopPropagation(); openOutMenu().catch(alertErr); };
+document.addEventListener("click", (e) => { if (!e.target.closest(".outwrap")) $("#outMenu").classList.add("hidden"); });
+refreshOutput();
+setInterval(refreshOutput, 4000);     // headphones in / out: the name follows
+
 showHome().catch(alertErr);

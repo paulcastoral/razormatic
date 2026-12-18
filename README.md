@@ -10,7 +10,7 @@ ready for edits, new drums and samples. Everything runs locally on the Mac.
 brew install rubberband ffmpeg   # Rubber Band = pitch-locked warping
 git clone https://github.com/paulcastoral/razormatic
 cd razormatic
-uv run razormatic                # opens http://127.0.0.1:8765
+uv run razormatic                # opens in its own window (--browser for a tab)
 ```
 
 The first run takes a few minutes. uv installs Python 3.12, PyTorch, Beat This!

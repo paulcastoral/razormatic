@@ -786,6 +786,23 @@ def player_load(body: dict):
     return player().status()
 
 
+@app.get("/api/player/output")
+def player_outputs():
+    return player().outputs()
+
+
+@app.post("/api/player/output")
+def player_output(body: dict):
+    """Pick the sound output by name ("" follows the Mac), or {test: true} for a test chime."""
+    pl = player()
+    if body.get("test"):
+        if not pl.available:
+            raise HTTPException(400, pl.error or "No sound output")
+        pl.test_tone()
+        return pl.outputs()
+    return pl.set_output(body.get("name") or None)
+
+
 @app.post("/api/player/preview")
 def player_preview(body: dict):
     """The sampler's preview, through the same output as the lanes."""

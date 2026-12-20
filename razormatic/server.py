@@ -460,7 +460,7 @@ def grab(pid: str, body: dict):
     try:
         with _edit_lock:          # two quick grabs (tray + Sampler) must not overwrite each other
             p = get(pid)
-            s = p.grab(body["lane"], body["t0"], body["t1"], body.get("name"))
+            s = p.grab(body.get("lanes") or body["lane"], body["t0"], body["t1"], body.get("name"))
     except (KeyError, ValueError) as e:
         raise HTTPException(400, str(e))
     return p.preview(s["id"])
@@ -745,7 +745,7 @@ def copy_to_lane(pid: str, body: dict):
     """Copy a lane selection onto a copy lane under that lane (a new one with new_lane)."""
     p = get(pid)
     try:
-        r = p.copy_to_lane(body["lane"], body["t0"], body["t1"], bool(body.get("new_lane")))
+        r = p.copy_to_lane(body.get("lanes") or body["lane"], body["t0"], body["t1"], bool(body.get("new_lane")))
     except (KeyError, ValueError) as e:
         raise HTTPException(400, str(e))
     _sync_samples_lane(p)

@@ -420,6 +420,24 @@ def test_copy_a_selection_to_a_lane_under_it(tmp_path):
     assert len(p.copy_lanes()) == 1 and all(c["lane"] != lane for c in p.clips())
 
 
+def test_grab_and_copy_several_lanes_at_once(tmp_path):
+    from razormatic import project as proj, audio as A
+    sr = A.SR
+    (tmp_path / "t" / "stems").mkdir(parents=True)
+    p = proj.Project(tmp_path / "t")
+    p.meta = {"name": "T", "out": {"stems": ["drums", "bass"], "duration": 4.0, "bpm": 120.0, "bar1": 0.0}}
+    A.save(p.path("stems", "drums.wav"), np.full((4 * sr, 2), 0.25, dtype=np.float32))
+    A.save(p.path("stems", "bass.wav"), np.full((4 * sr, 2), 0.125, dtype=np.float32))
+    s = p.grab(["drums", "bass"], 1.0, 2.0)                             # the same bars on two lanes: added up
+    x = A.load(p.path("samples", f"{s['id']}.wav"))
+    assert abs(x[len(x) // 2, 0] - 0.375) < 0.01 and abs(s["duration"] - 1.0) < 0.01
+    assert s["lanes"] == ["drums", "bass"] and s["label"].startswith("Drums + Bass")
+    assert "lanes" in p.extract(s["id"], 0.1, 0.5) and "lanes" not in p.grab("bass", 1, 2)   # a re-grab keeps both lanes
+    r = p.copy_to_lane(["drums", "bass"], 1.0, 2.0)
+    assert p.copy_lanes()[0]["parent"] == "drums" and p.copy_lanes()[0]["name"] == "Drums + Bass copy"
+    assert r["clip"]["at"] == 1.0
+
+
 def test_warp_preview_and_plan(tmp_path):
     from razormatic.warp import warp_map, warp_segment
     from structured import pop_song

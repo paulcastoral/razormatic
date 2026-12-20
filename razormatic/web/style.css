@@ -58,7 +58,7 @@ h3{margin:14px 0 0;font-size:12px;letter-spacing:.08em;color:#9a9da4}
 .checks i.w{background:var(--warn)}
 .checks em{margin-left:auto;font-style:normal;font-size:10px;color:var(--dim)}
 .note{padding:12px 14px;border-radius:10px;background:#2b2416;border:1px solid #6b5426;color:#ffe2ad;line-height:1.5}
-.canvaswrap{position:relative;flex:1;min-height:120px;background:#000;border:1px solid var(--line);border-radius:6px;overflow:hidden;cursor:crosshair}
+.canvaswrap{position:relative;flex:1;min-height:120px;background:#000;border:1px solid var(--line);border-radius:6px;overflow:hidden;cursor:default}
 .canvaswrap.small{flex:none;height:56px;min-height:0}
 .canvaswrap.drift{flex:none;height:150px;background:#0f1012}
 .canvaswrap canvas{position:absolute;inset:0;width:100%;height:100%}
@@ -223,6 +223,7 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 .lane .eq label.kill em{color:#f0a0aa;font-weight:700}
 .lane .eq label.kill input{accent-color:#f06070}
 .selbox.looping{border-color:var(--accent);background:rgba(255,122,46,.2)}
+.selbox.extra{border-style:dashed}
 .selbox.looping span::before{content:"⟳ LOOP  ";color:var(--accent)}
 .btn.looping{border-color:var(--accent);color:var(--accent);background:#2a1d14}
 .lane .canvaswrap.dropping{outline:2px dashed #c4a2ff;outline-offset:-2px}
@@ -319,6 +320,8 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 .lane .deep{position:absolute;top:5px;right:30px;height:19px;padding:0 6px;border:1px solid var(--line2);border-radius:5px;background:var(--panel2);color:#c9ccd2;cursor:pointer;font-size:10px;font-weight:600;letter-spacing:.02em}
 .lane .deep:hover{border-color:var(--accent);color:var(--accent)}
 .lane.folded .deep{top:7px}
+.wwhat{margin:0 0 6px;line-height:1.35}
+.wwhat.warn{color:#f4b860}
 .wprev{display:flex;align-items:center;gap:8px;margin:0 0 6px}
 .wprev.off{opacity:.35;pointer-events:none}
 .sListHead{display:flex;align-items:center;gap:4px}

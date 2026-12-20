@@ -266,7 +266,8 @@ class Player:
                 else:
                     self.loop = None
             if "audition" in kw:
-                self.audition = kw["audition"] or None
+                a = kw["audition"]
+                self.audition = (frozenset(a) if isinstance(a, (list, tuple)) else frozenset([a])) if a else None
             if "click" in kw:
                 self.click = bool(kw["click"])
             if "grid" in kw:
@@ -314,8 +315,8 @@ class Player:
         audition = getattr(self, "audition", None)
         for name, d in self.lanes.items():
             st = self.state.get(name, {})
-            if audition and audition in self.lanes:
-                on = name == audition
+            if audition and not audition.isdisjoint(self.lanes):
+                on = name in audition
             else:
                 on = (name in solo) if solo else not st.get("mute")
             if not on or a >= len(d):

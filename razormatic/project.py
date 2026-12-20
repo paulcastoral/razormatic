@@ -190,26 +190,40 @@ class SamplerMixin:
             p.extend([None] * (16 - len(p)))
         return p
 
-    def grab(self, lane: str, t0: float, t1: float, name: str | None = None) -> dict:
-        if lane not in self.lane_files() and lane != "mix":
-            raise KeyError(f"no lane {lane}")
+    def grab(self, lane, t0: float, t1: float, name: str | None = None) -> dict:
+        """A sample from a stretch of one lane, or of several lanes added together (lane as a list)."""
+        lanes = [lane] if isinstance(lane, str) else list(dict.fromkeys(lane))
+        if not lanes:
+            raise KeyError("no lane")
+        for ln in lanes:
+            if ln not in self.lane_files() and ln != "mix":
+                raise KeyError(f"no lane {ln}")
+        lane = lanes[0]
         t0, t1 = sorted((max(0.0, float(t0)), float(t1)))
         if t1 - t0 < 0.01:
             raise ValueError("Selection is too short")
-        src = self.lane_array(lane) if lane in self.lane_files() else self.arranged_mix()   # as arranged in edit mode
-        raw = src[int(t0 * audio.SR): int(t1 * audio.SR)].copy()
+        a, b = int(t0 * audio.SR), int(t1 * audio.SR)
+        parts = [(self.lane_array(ln) if ln in self.lane_files() else self.arranged_mix())[a:b] for ln in lanes]   # as arranged
+        n = max(len(x) for x in parts)
+        raw = np.zeros((n, 2), dtype=np.float32)
+        for x in parts:
+            raw[:len(x)] += x if x.ndim == 2 else x[:, None]
         if not len(raw):
             raise ValueError("Selection is past the end of the song")
         sid = uuid.uuid4().hex[:8]
         o = self.meta["out"]
         per = 60 / o["bpm"]
         bar = lambda t: (t - o["bar1"]) / (4 * per) + 1
-        label = f"{'Full track' if lane == 'mix' else lane.capitalize()} · bars {bar(t0):.2f}–{bar(t1):.2f}"
+        who = " + ".join("Full track" if ln == "mix" else ln.capitalize() for ln in lanes)
+        label = f"{who} · bars {bar(t0):.2f}–{bar(t1):.2f}"
         audio.save(self.path("samples", f"{sid}.wav"), raw)
         pitch = smp.detect_pitch(raw)
-        s = {"id": sid, "name": name or f"{self.meta['name']} {self.lane_label(lane) if lane != 'mix' else 'full track'}", "lane": lane,
+        what = " + ".join(self.lane_label(ln) if ln != "mix" else "full track" for ln in lanes)
+        s = {"id": sid, "name": name or f"{self.meta['name']} {what}", "lane": lane,
              "t0": round(t0, 6), "t1": round(t1, 6), "label": label, "duration": round(len(raw) / audio.SR, 4),
              "pitch": pitch, "params": {}, "created": time.time()}
+        if len(lanes) > 1:
+            s["lanes"] = lanes
         self.samples()[sid] = s
         self.save()
         return s
@@ -222,7 +236,7 @@ class SamplerMixin:
         """
         src = self.samples()[sid]
         a, b = sorted((max(0.0, float(a)), min(float(b), src["duration"])))
-        new = self.grab(src["lane"], src["t0"] + a, src["t0"] + b)
+        new = self.grab(src.get("lanes") or src["lane"], src["t0"] + a, src["t0"] + b)
         new["params"] = {k: v for k, v in src["params"].items() if k not in ("start", "end")}
         new["name"] = f"{src['name']} cut"
         new["from"] = sid
@@ -502,10 +516,12 @@ class SamplerMixin:
         """Lanes of copies cut from a stem, shown under it: [{id, parent, name}]."""
         return self.meta.setdefault("copy_lanes", [])
 
-    def copy_to_lane(self, parent: str, t0: float, t1: float, new_lane: bool = False) -> dict:
-        """Copy a stretch of a lane into a copy lane under it, at the same spot, ready to move."""
-        label = self.lane_label(parent)
-        s = self.grab(parent, t0, t1)
+    def copy_to_lane(self, parent, t0: float, t1: float, new_lane: bool = False) -> dict:
+        """Copy a stretch of a lane (or several lanes added together) into a copy lane under the first one."""
+        lanes = [parent] if isinstance(parent, str) else list(parent)
+        parent = lanes[0]
+        label = " + ".join(self.lane_label(ln) for ln in lanes)
+        s = self.grab(lanes, t0, t1)
         o = self.meta["out"]
         s["name"] = f"{label} copy · bar {(min(t0, t1) - o['bar1']) / (240 / o['bpm']) + 1:.1f}"
         mine = [l for l in self.copy_lanes() if l["parent"] == parent]

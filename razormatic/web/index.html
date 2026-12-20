@@ -97,14 +97,15 @@
       </div>
       <div class="card">
         <div class="lbl">GRID MODE</div>
-        <button class="opt" data-mode="fixed"><b>Fixed grid</b> · recommended<br><span>Warp onto a straight grid. Drift is gone; new drums and DJ mixing stay locked.</span></button>
+        <button class="opt" data-mode="fixed"><b>Fixed grid</b> · recommended<br><span>Warp onto a steady grid. Drift is gone; new drums and DJ mixing stay locked. Pick how below.</span></button>
         <div class="wstyle" id="gWarp" title="How the warp follows the track">
           <span class="lbl">WARP</span>
-          <button data-warp="auto" title="Straight if the tempo is steady, smooth if it really drifts">Auto</button>
-          <button data-warp="straight" title="One steady stretch for the whole track. Best for programmed / electronic tracks: no speeding up and slowing down at all.">Straight</button>
+          <button data-warp="auto" title="One speed if the tempo is already steady, Smooth if it drifts">Auto</button>
+          <button data-warp="straight" title="One speed change for the whole track. Keeps any drift: only for tracks that are already steady (drum machines, click-tracked).">One speed</button>
           <button data-warp="smooth" title="Follows a smoothed tempo curve, one marker per bar, ignoring beats that are off. For live drummers who drift.">Smooth</button>
           <button data-warp="tight" title="Every detected beat is a marker. Only for very loose live playing; can sound like it speeds up and slows down.">Tight</button>
         </div>
+        <div class="wwhat dim tiny" id="gWarpWhat"></div>
         <div class="wprev" id="gWarpPrevRow"><button class="btn" id="gWarpPrev" title="Warps 8 bars from the playhead with this style and loops them with a click. Click another style while it plays to compare.">▶ Preview 8 bars</button><span id="gWarpInfo" class="mono dim tiny"></span></div>
         <button class="opt" data-mode="keep"><b>Keep the feel</b><br><span>Leave the original timing.</span></button>
         <div class="wstyle" id="gStems" title="How to split the song into stems">

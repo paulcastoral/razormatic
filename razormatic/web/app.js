@@ -381,6 +381,7 @@ function renderMode() {
   $("#gWarp").classList.toggle("off", S.project.grid.mode !== "fixed");
   $$("#gStems button").forEach((b) => b.classList.toggle("on", b.dataset.stems === (S.project.grid.stems || "fast")));
   $("#gWarpPrevRow").classList.toggle("off", S.project.grid.mode !== "fixed");
+  warpWhat();
   fetchWarpPlan();
   $("#gGo").textContent = `${S.project.grid.mode === "fixed" ? "WARP" : "SET UP"}${(S.project.grid.stems || "fast") === "none" ? "" : " & SPLIT STEMS"} →`;
 }
@@ -397,7 +398,8 @@ function fetchWarpPlan() {
       const p = await api("GET", `/api/projects/${S.project.id}/warp-plan?style=${g.warp || "auto"}&bpm=${g.bpm}&bar1=${g.bar1}`);
       planKey = key; S.warpPlan = p;
       const chosen = g.warp || "auto";
-      $("#gWarpInfo").textContent = `${chosen === "auto" ? `auto → ${p.style}` : p.style} · ${p.markers} marker${p.markers === 1 ? "" : "s"} · biggest speed change ${p.wobble.toFixed(2)}%`;
+      const nm = (st) => (st === "straight" ? "one speed" : st);
+      $("#gWarpInfo").textContent = `${chosen === "auto" ? `auto → ${nm(p.style)}` : nm(p.style)} · ${p.markers} marker${p.markers === 1 ? "" : "s"} · biggest speed change ${p.wobble.toFixed(2)}%`;
       drawDrift();
       if (WP.playing) startWarpPreview();          // switching style while it plays: hear the new one
     } catch (e) { console.warn(e); }
@@ -425,6 +427,20 @@ function stopWarpPreview() {
 }
 $("#gWarpPrev").onclick = () => (WP.playing ? stopWarpPreview() : startWarpPreview());
 $$("#gWarp button").forEach((b) => (b.onclick = () => { setGrid({ warp: b.dataset.warp }); renderMode(); }));
+// a line under the warp buttons: what the chosen style does, and a warning when it won't fix this song's drift
+const WARP_WHAT = {
+  auto: "Picks for you: One speed if the tempo is steady, Smooth if it drifts.",
+  straight: "One speed for the whole track: bar 1 and the overall tempo line up, but any drift stays in.",
+  smooth: "A marker on every bar that follows the drummer: bar lines land on the grid, the feel inside each bar stays.",
+  tight: "A marker on every beat: dead on the grid, but it can sound robotic or wobble where the playing was loose.",
+};
+function warpWhat() {
+  const el = $("#gWarpWhat"), w = S.project.grid.warp || "auto", d = (S.project.analysis && S.project.analysis.drift_max) || 0;
+  const warn = w === "straight" && d > 0.6;
+  el.textContent = warn ? `This song drifts ±${d.toFixed(1)} BPM, and One speed won't fix that. Try Smooth.` : WARP_WHAT[w] || "";
+  el.classList.toggle("warn", warn);
+  el.classList.toggle("off", S.project.grid.mode !== "fixed");
+}
 $$(".opt").forEach((b) => (b.onclick = () => setGrid({ mode: b.dataset.mode })));
 
 function drawGrid() {
@@ -513,7 +529,7 @@ function nearBar1(wrap, clientX) {
 }
 $("#gWrap").addEventListener("mousemove", (e) => {
   if (!S.project || S.screen !== "grid") return;
-  e.currentTarget.style.cursor = nearBar1(e.currentTarget, e.clientX) ? "ew-resize" : "crosshair";
+  e.currentTarget.style.cursor = nearBar1(e.currentTarget, e.clientX) ? "ew-resize" : "default";
 });
 $("#gWrap").addEventListener("mousedown", (e) => {
   if (e.button !== 0) return;
@@ -928,8 +944,30 @@ async function joinDeeper(parent) {
   await openProject(S.project.id);
   selectLane(parent);
 }
+// up / down arrows: move to the lane above or below; a selection moves with it (same bars, next stem)
+function moveLaneSel(dir, extend) {
+  const names = shownLanes();
+  if (extend && S.range) {                    // shift: take the same bars on the next lane too (back again to let go)
+    const al = names.filter(audioLane), n = al[al.indexOf(S.range.lane) + dir];
+    if (!n) return;
+    const back = S.ranges.find((r) => r.lane === n && sameBars(r, S.range));
+    const extras = back ? S.ranges.filter((r) => r !== back) : [...S.ranges, S.range];
+    const el = $(`.lane[data-lane="${CSS.escape(n)}"]`);
+    if (el) el.scrollIntoView({ block: "nearest" });
+    return setRange({ lane: n, t0: S.range.t0, t1: S.range.t1 }, extras);
+  }
+  const i = names.indexOf(S.range ? S.range.lane : S.sel);
+  const n = names[Math.max(0, Math.min(names.length - 1, (i < 0 ? 0 : i + dir)))];
+  if (!n || (n === S.sel && !S.range)) return;
+  const el = $(`.lane[data-lane="${CSS.escape(n)}"]`);
+  if (el) el.scrollIntoView({ block: "nearest" });
+  if (S.range && S.lanes[n] && !isStep(n)) return setRange({ lane: n, t0: S.range.t0, t1: S.range.t1 });
+  if (S.range) { if (S.looping) { S.looping = false; P.setLoop(null); } S.range = null; S.ranges = []; drawRanges(); }
+  selectLane(n);
+}
 function selectLane(n) {
   S.sel = n;
+  if (!S.edit && S.ranges.length && S.range && n === S.range.lane) return showMultiSel();
   closeSampler();
   if (S.edit) { $$(".lane").forEach((l) => l.classList.toggle("sel", l.dataset.lane === n)); setDetailBig(false); return showEditPanel(); }
   if (isStep(n)) return selectStepLane(n);
@@ -993,13 +1031,16 @@ function rangeText(r) {
 }
 // shift the active loop (and the selection it follows) by dt seconds
 function loopRegion() {
-  if (S.looping && S.range) return S.range;
+  if (S.looping && S.range) return selSpan();
   return S.loopAll;
 }
 function moveLoopTo(t0, t1) {
   const o = S.project.out, len = t1 - t0;
   t0 = Math.max(0, Math.min(o.duration - len, t0)); t1 = t0 + len;
-  if (S.range && (S.looping || S.loopAll)) setRange({ lane: S.range.lane, t0, t1 });
+  if (S.range && (S.looping || S.loopAll)) {
+    const dt = t0 - selSpan().t0, sh = (r) => ({ lane: r.lane, t0: r.t0 + dt, t1: r.t1 + dt });
+    setRange(sh(S.range), S.ranges.map(sh));
+  }
   else if (S.loopAll) setLoopAll({ t0, t1 });
 }
 function attachRulerLoop() {
@@ -1053,11 +1094,37 @@ function drawLoopBand() {
   band.style.height = `${lanesHeight()}px`;
   band.style.display = r < 0 || l > laneW ? "none" : "block";
 }
-function setRange(r) {
+// the selection: S.range is the main one; S.ranges holds any others (several lanes, or several spots)
+S.ranges = [];
+const selAll = () => (S.range ? [S.range, ...S.ranges] : []);
+const audioLane = (n) => !!n && !isStep(n) && !isCopy(n) && n !== "samples";
+const shownLanes = () => $$(".lane").filter((l) => l.offsetParent !== null).map((l) => l.dataset.lane);
+const sameBars = (a, b) => Math.abs(a.t0 - b.t0) < 1e-4 && Math.abs(a.t1 - b.t1) < 1e-4;
+function selSpan() {
+  const l = selAll();
+  return l.length ? { t0: Math.min(...l.map((r) => r.t0)), t1: Math.max(...l.map((r) => r.t1)) } : null;
+}
+const selLanes = () => [...new Set(selAll().map((r) => r.lane))];
+// selections with the same bars go together: one sample of those lanes added up
+function selGroups() {
+  const order = shownLanes(), g = [];
+  for (const r of selAll()) {
+    const x = g.find((y) => sameBars(y, r));
+    if (x) { if (!x.lanes.includes(r.lane)) x.lanes.push(r.lane); } else g.push({ t0: r.t0, t1: r.t1, lanes: [r.lane] });
+  }
+  for (const x of g) x.lanes.sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  return g.sort((a, b) => a.t0 - b.t0);
+}
+function loopSelection() {
+  const sp = selSpan();
+  if (sp) P.setLoop([sp.t0, sp.t1], selLanes());
+}
+function setRange(r, extras) {
   S.range = r && r.t1 - r.t0 > 0.005 ? r : null;
-  if (S.loopAll && S.range) setLoopAll({ t0: S.range.t0, t1: S.range.t1 });
+  S.ranges = S.range ? (extras || []).filter((x) => x.t1 - x.t0 > 0.005 && !(x.lane === S.range.lane && sameBars(x, S.range))) : [];
+  if (S.loopAll && S.range) setLoopAll(selSpan());
   if (S.looping) {
-    if (S.range) P.setLoop([S.range.t0, S.range.t1], S.range.lane);
+    if (S.range) loopSelection();
     else { S.looping = false; P.setLoop(null); }
   }
   drawRanges();
@@ -1065,41 +1132,72 @@ function setRange(r) {
 }
 function drawRanges() {
   $$(".selbox").forEach((b) => b.remove());
-  const r = S.range;
-  if (!r || S.screen !== "main") return;
-  const wrap = $(`.lane[data-lane="${r.lane}"] .canvaswrap`), span = mainSpan();
-  const l = ((r.t0 - S.main.view0) / span) * 100, w = ((r.t1 - r.t0) / span) * 100;
-  const box = document.createElement("div");
-  box.className = `selbox${S.looping ? " looping" : ""}`;
-  box.style.left = `${l}%`; box.style.width = `${w}%`;
-  box.innerHTML = `<span>${rangeText(r).replace(/ · /g, "<br>")}</span>`;
-  wrap.appendChild(box);
+  if (!S.range || S.screen !== "main") return;
+  const span = mainSpan(), many = S.ranges.length > 0;
+  selAll().forEach((r, i) => {
+    const wrap = $(`.lane[data-lane="${CSS.escape(r.lane)}"] .canvaswrap`);
+    if (!wrap) return;
+    const l = ((r.t0 - S.main.view0) / span) * 100, w = ((r.t1 - r.t0) / span) * 100;
+    const box = document.createElement("div");
+    box.className = `selbox${S.looping ? " looping" : ""}${many && i ? " extra" : ""}`;
+    box.style.left = `${l}%`; box.style.width = `${w}%`;
+    box.innerHTML = `<span>${rangeText(r).replace(/ · /g, "<br>")}</span>`;
+    wrap.appendChild(box);
+  });
 }
+function laneAtY(y) {
+  for (const l of $$(".lane")) {
+    if (l.offsetParent === null) continue;
+    const b = l.getBoundingClientRect();
+    if (y >= b.top && y < b.bottom) return l.dataset.lane;
+  }
+  return null;
+}
+function lanesBetween(a, b) {
+  const names = shownLanes();
+  let i = names.indexOf(a), j = names.indexOf(b);
+  if (i < 0 || j < 0) return [a];
+  if (i > j) [i, j] = [j, i];
+  return names.slice(i, j + 1).filter(audioLane);
+}
+// drag: select · drag down or up across lanes: the same bars on each · ⌘-drag: add another selection
+// ⌘-click a selection: drop it · shift-click: stretch the selection to here
 function attachRangeSelect(wrap, lane) {
   wrap.addEventListener("mousedown", (e) => {
     if (e.button !== 0) return;
     const rect = wrap.getBoundingClientRect(), span = mainSpan();
     const tAt = (x) => S.main.view0 + ((x - rect.left) / rect.width) * span;
-    const x0 = e.clientX, alt = e.altKey;
+    const x0 = e.clientX, y0 = e.clientY, alt = e.altKey, add = e.metaKey || e.ctrlKey;
+    const keep = add ? selAll() : [];
     let moved = false;
     let a = e.shiftKey && S.range && S.range.lane === lane ? S.range.t0 : snapT(tAt(x0), alt);
     const move = (ev) => {
-      if (Math.abs(ev.clientX - x0) < 4 && !moved) return;
+      if (Math.abs(ev.clientX - x0) < 4 && Math.abs(ev.clientY - y0) < 6 && !moved) return;
       moved = true;
-      const b = snapT(tAt(ev.clientX), alt || ev.altKey);
-      S.range = { lane, t0: Math.min(a, b), t1: Math.max(a, b) };
+      const b = snapT(tAt(ev.clientX), alt || ev.altKey), t0 = Math.min(a, b), t1 = Math.max(a, b);
+      const lanes = lanesBetween(lane, laneAtY(ev.clientY) || lane);
+      S.range = { lane, t0, t1 };
+      S.ranges = [...keep, ...lanes.filter((n) => n !== lane).map((n) => ({ lane: n, t0, t1 }))];
       drawRanges();
     };
     const up = (ev) => {
       window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up);
+      if (!moved && add) {                         // ⌘-click: drop the selection under the pointer
+        const t = tAt(ev.clientX), rest = keep.filter((r) => !(r.lane === lane && t >= r.t0 && t <= r.t1));
+        if (rest.length === keep.length) return;
+        return setRange(rest[0] || null, rest.slice(1));
+      }
       if (!moved && !e.shiftKey) {
         if (S.looping) { S.looping = false; P.setLoop(null); }
-        S.range = null; drawRanges(); P.seek(tAt(ev.clientX)); selectLane(lane); return;
+        S.range = null; S.ranges = []; drawRanges(); P.seek(tAt(ev.clientX)); selectLane(lane); return;
       }
       if (!moved && e.shiftKey && S.range && S.range.lane === lane) {
-        const b = snapT(tAt(ev.clientX), alt); S.range = { lane, t0: Math.min(S.range.t0, b), t1: Math.max(S.range.t1, b) };
+        const b = snapT(tAt(ev.clientX), alt), old = S.range;
+        const grow = (r) => ({ lane: r.lane, t0: Math.min(r.t0, b), t1: Math.max(r.t1, b) });
+        S.range = grow(old);
+        S.ranges = S.ranges.map((r) => (sameBars(r, old) ? grow(r) : r));
       }
-      setRange(S.range);
+      setRange(S.range, S.ranges);
     };
     window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
   });
@@ -1181,6 +1279,9 @@ document.addEventListener("keydown", async (e) => {
       if (op) { e.preventDefault(); doEdit(op).catch(alertErr); return; }
       if ((e.code === "Delete" || e.code === "Backspace") && S.edSel) { e.preventDefault(); doEdit("delete").catch(alertErr); return; }
     }
+  }
+  if ((e.code === "ArrowUp" || e.code === "ArrowDown") && S.screen === "main" && !S.edit && !SM.open && !e.metaKey && !e.ctrlKey && S.sel) {
+    e.preventDefault(); moveLaneSel(e.code === "ArrowDown" ? 1 : -1, e.shiftKey); return;
   }
   if (e.code === "KeyL" && S.screen === "main" && !e.metaKey && !e.ctrlKey) { $("#mLoop").click(); return; }
   if ((e.code === "ArrowLeft" || e.code === "ArrowRight") && S.screen === "main" && loopRegion()) {
@@ -1441,6 +1542,47 @@ function selectClip(cid) {
   $("#cDup").onclick = () => placeClip(c.sid, c.at + info.secs * c.repeats, c.repeats, lane);
   $("#cDel").onclick = () => removeClip(cid);
 }
+function showMultiSel() {
+  closeSampler(); setDetailBig(false);
+  const groups = selGroups(), lanes = selLanes(), sp = selSpan();
+  $$(".lane").forEach((l) => l.classList.toggle("sel", lanes.includes(l.dataset.lane)));
+  $("#dTitle").textContent = `${selAll().length} SELECTIONS · ${lanes.length} LANE${lanes.length > 1 ? "S" : ""}`;
+  $("#dSub").textContent = "⌘-drag adds one · ⌘-click drops one · drag across lanes or shift ↑↓ for the same bars on more lanes";
+  const rows = groups.map((g) => `<span class="mono">${g.lanes.map(laneTitle).join(" + ")} · ${barPos(g.t0)} → ${barPos(g.t1)} · ${rangeText(g).split(" · ")[0]}</span>`).join("");
+  $("#dBody").innerHTML = `
+    <div class="col"><span class="k">${groups.length > 1 ? `${groups.length} SAMPLES` : "ONE SAMPLE · LANES ADDED UP"}</span>${rows}</div>
+    <div class="col"><span class="k">&nbsp;</span>
+      <button class="btn accent" id="mToSampler">${groups.length > 1 ? `Send ${groups.length} to Sampler →` : "Send to Sampler →"}</button>
+      <button class="btn" id="mCopy" title="⌘C · each one onto a copy lane under its first lane">⎘ Copy to lane below</button>
+      <button class="btn${S.looping ? " looping" : ""}" id="mPlaySel" title="Loops ${barPos(sp.t0)} → ${barPos(sp.t1)} with just these lanes">${S.looping ? "■ Release loop" : "⟳ Loop selection"}</button>
+    </div>
+    <div class="col"><span class="k">&nbsp;</span><button class="btn" id="mSelNone">Clear selection (Esc)</button></div>`;
+  $("#mToSampler").onclick = () => grabGroups(groups).catch(alertErr);
+  $("#mCopy").onclick = (e) => copySelection(e.shiftKey).catch(alertErr);
+  $("#mSelNone").onclick = () => setRange(null);
+  $("#mPlaySel").onclick = async () => {
+    if (S.looping) { S.looping = false; P.setLoop(null); }
+    else {
+      if (S.loopAll) { S.loopAll = null; $("#mLoop").classList.remove("looping"); $("#mLoop").textContent = "⟳ Loop"; }
+      S.looping = true; loopSelection();
+      const t = P.now();
+      if (!P.playing || t < sp.t0 || t >= sp.t1) await P.seek(sp.t0);
+      if (!P.playing) await P.play();
+    }
+    updatePlayButtons(); drawRanges(); showMultiSel();
+  };
+}
+async function grabGroups(groups) {
+  SPlay.stopSong();
+  let last = null;
+  for (const g of groups) {
+    const res = await api("POST", `/api/projects/${S.project.id}/samples`, { lane: g.lanes[0], lanes: g.lanes, t0: g.t0, t1: g.t1 });
+    last = res.sample.id;
+  }
+  SM.sid = last;
+  await openSampler(last);
+  if (groups.length > 1) flash(`${groups.length} samples in the Sampler`);
+}
 function showClipGroup() {
   const list = selClipList();
   if (!list.length) return;
@@ -1494,17 +1636,20 @@ async function removeClip(cid) {
 }
 // ------------------------------------------------------------ copy lanes: a selection copied onto a lane under its stem
 async function copySelection(newLane) {
-  const r = S.range;
-  if (!r || S.edit) return;
-  const res = await api("POST", `/api/projects/${S.project.id}/copy`, { lane: r.lane, t0: r.t0, t1: r.t1, new_lane: !!newLane });
-  S.clips = res.clips; S.project.copy_lanes = res.copy_lanes;
-  if (!S.lanes[res.lane]) {
-    S.lanes[res.lane] = laneDefaults();
-    const keep = S.lanes, names = laneNames(); S.lanes = {};
-    for (const n of names) S.lanes[n] = keep[n] || laneDefaults();
-    buildLanes(names); laneChanged(names[0]);
+  if (!S.range || S.edit) return;
+  let res, n = 0;
+  for (const g of selGroups()) {
+    res = await api("POST", `/api/projects/${S.project.id}/copy`, { lane: g.lanes[0], lanes: g.lanes, t0: g.t0, t1: g.t1, new_lane: !!newLane && !n });
+    n++;
+    S.clips = res.clips; S.project.copy_lanes = res.copy_lanes;
+    if (!S.lanes[res.lane]) {
+      S.lanes[res.lane] = laneDefaults();
+      const keep = S.lanes, names = laneNames(); S.lanes = {};
+      for (const k of names) S.lanes[k] = keep[k] || laneDefaults();
+      buildLanes(names); laneChanged(names[0]);
+    }
+    await loadClipPeaks([res.sample.id]);
   }
-  await loadClipPeaks([res.sample.id]);
   setRange(null);
   S.selClip = res.clip.id; drawMain(); selectClip(res.clip.id);
   flash(`Copied to ${copyLane(res.lane).name} · drag it where you want it`);

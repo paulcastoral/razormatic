@@ -33,6 +33,9 @@ dependencies = [
     "pywebview>=5.0; sys_platform == 'darwin'",
     # the instrument split on a rented GPU (optional; needs `modal setup` once)
     "modal>=1.0",
+    # sampler: transient slicing and root pitch. PyPI's aubio (0.4.9, 2019) won't build on current
+    # Python; this commit does (needs Xcode command line tools). Razormatic falls back to librosa without it.
+    "aubio @ git+https://github.com/aubio/aubio@ad5cf975aed08cc4562dd008cf9f83b12b82ffb8",
 ]
 
 [project.optional-dependencies]

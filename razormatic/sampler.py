@@ -45,13 +45,110 @@ def settings(p: dict | None) -> dict:
 
 
 # ------------------------------------------------------------------ analysis
+# ------------------------------------------------------------------ aubio (optional)
+def _aubio():
+    """aubio if it's installed (it builds from source; Razormatic works without it)."""
+    try:
+        import aubio
+        return aubio
+    except Exception:
+        return None
+
+
+def onsets(x: np.ndarray, sr: int = SR, percussive: bool | None = None, min_gap: float = 0.05,
+           threshold: float = 0.3) -> list[tuple[float, float]]:
+    """Where hits start, with how strong each is: [(seconds, strength)], in time order.
+
+    aubio: "hfc" for drums (it hears the attack of each hit), "complex" for tonal parts (it hears
+    notes changing too). Each start is pulled 3 ms earlier so a slice keeps the whole attack.
+    Without aubio: librosa's onsets. Either way a hit's strength is its peak level just after it."""
+    y = np.ascontiguousarray(audio.mono(x), dtype=np.float32)
+    if len(y) < 512:
+        return []
+    if percussive is None:                                   # guess: noisy, attack-heavy sound = percussive
+        spec = np.abs(np.fft.rfft(y[: min(len(y), sr * 4)] * np.hanning(min(len(y), sr * 4))))
+        flat = float(np.exp(np.mean(np.log(spec + 1e-9))) / (np.mean(spec) + 1e-9))
+        percussive = flat > 0.08
+    def loudness(t: float) -> float:            # how strong a hit is, as you'd hear it: its peak
+        a = int(t * sr)
+        return float(np.max(np.abs(y[a:a + int(0.04 * sr)]))) if a < len(y) else 0.0
+
+    ab = _aubio()
+    if ab is not None:
+        hop, win = 256, 1024
+        o = ab.onset("hfc" if percussive else "complex", win, hop, sr)
+        o.set_threshold(threshold)
+        o.set_minioi_s(min_gap)
+        o.set_silence(-60.0)
+        out, pad = [], np.zeros(hop, dtype=np.float32)
+        for k in range(0, len(y), hop):
+            frame = y[k:k + hop]
+            if len(frame) < hop:
+                frame = np.concatenate([frame, pad[: hop - len(frame)]])
+            if o(frame)[0]:
+                t = max(0.0, float(o.get_last_s()) - 0.003)
+                out.append((t, loudness(t)))
+        return out
+    import librosa
+    env = librosa.onset.onset_strength(y=y, sr=sr, hop_length=128)
+    frames = librosa.onset.onset_detect(onset_envelope=env, sr=sr, hop_length=128, backtrack=True,
+                                        wait=int(min_gap * sr / 128))
+    times = librosa.frames_to_time(frames, sr=sr, hop_length=128)
+    out = [(float(t), loudness(float(t))) for t in times]
+    # a sound that starts at the very first sample has nothing before it to stand out from
+    head = float(np.sqrt(np.mean(y[: int(0.02 * sr)] ** 2)))
+    if (not out or out[0][0] > 0.02) and head > 0.1 * float(np.sqrt(np.mean(y ** 2)) + 1e-9) * 3:
+        out.insert(0, (0.0, loudness(0.0)))
+    return out
+
+
+def strongest(points: list[tuple[float, float]], most: int, keep_first: bool = True) -> list[float]:
+    """The `most` strongest onsets, back in time order (instead of every nth one)."""
+    first = [0.0] if keep_first else []
+    rest = [(t, v) for t, v in points if t > 0.01] if keep_first else points
+    rest = sorted(rest, key=lambda tv: -tv[1])[: most - len(first)]
+    return first + sorted(t for t, _ in rest)
+
+
+def _aubio_pitch(y: np.ndarray, sr: int) -> float | None:
+    """aubio's YIN-FFT over the sample: the median MIDI note of the frames it's sure about,
+    or None if too few are (or they disagree by more than a semitone)."""
+    ab = _aubio()
+    if ab is None:
+        return None
+    hop, win = 512, 2048
+    p = ab.pitch("yinfft", win, hop, sr)
+    p.set_unit("midi")
+    p.set_silence(-50.0)
+    y = np.ascontiguousarray(y, dtype=np.float32)
+    notes = []
+    for k in range(0, len(y) - hop, hop):
+        m = float(p(y[k:k + hop])[0])
+        if m > 20 and p.get_confidence() > 0.8:
+            notes.append(m)
+    if len(notes) < 4:
+        return None
+    notes = np.array(notes)
+    med = float(np.median(notes))
+    near = notes[np.abs(notes - med) < 0.75]
+    if len(near) < 0.6 * len(notes):                        # a melody or a glide, not one root
+        return None
+    return float(np.median(near))
+
+
 def detect_pitch(data: np.ndarray, sr: int = SR) -> dict | None:
-    """Rough root note of a sample, for snap-to-key. None if it's unpitched (drums)."""
+    """Rough root note of a sample, for snap-to-key. None if it's unpitched (drums).
+    aubio's pitch tracker first (fast, and it says how sure it is); librosa's pYIN otherwise."""
     import librosa
 
     y = audio.mono(data)
     if len(y) < sr * 0.05:
         return None
+    fast = _aubio_pitch(y, sr)
+    if fast is not None:
+        pc = int(round(fast)) % 12
+        return {"note": NOTES[pc], "pc": pc, "midi": round(fast, 2),
+                "cents": int(round((fast - round(fast)) * 100)), "confidence": "clear"}
     y22 = librosa.resample(y, orig_sr=sr, target_sr=22050)
     try:
         f0, voiced, prob = librosa.pyin(y22, fmin=40, fmax=1600, sr=22050, frame_length=2048)
@@ -251,14 +348,10 @@ def slice_points(x: np.ndarray, mode: str = "transient", bpm: float | None = Non
         pts = sorted(set([0.0] + [round(float(t), 6) for t in np.arange(first, dur - 0.01, step)]))
         pts = [p for i, p in enumerate(pts) if i == 0 or p - pts[i - 1] > 0.01]
     else:
-        import librosa
-
-        y = audio.mono(x)
-        on = librosa.onset.onset_detect(y=y, sr=sr, units="time", backtrack=True, hop_length=128)
-        pts = sorted(set([0.0] + [float(t) for t in on if t < dur - 0.03]))
-        # keep the strongest-separated ones if there are too many
-        if len(pts) > max_slices:
-            pts = [pts[int(round(i * (len(pts) - 1) / (max_slices - 1)))] for i in range(max_slices)]
+        hits = [(t, v) for t, v in onsets(x, sr) if t < dur - 0.03]
+        # more hits than pads: keep the strongest, not every nth one
+        pts = strongest(hits, max_slices)
+        pts = [p for i, p in enumerate(pts) if i == 0 or p - pts[i - 1] > 0.01]
     return [round(float(t), 6) for t in pts[:max_slices]]
 
 

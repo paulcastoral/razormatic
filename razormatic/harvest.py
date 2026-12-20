@@ -14,6 +14,7 @@ import numpy as np
 
 from . import audio
 from . import pads as pads_mod
+from . import sampler as smp
 
 HIT_ROLES = ("kick", "snare", "clap", "hat_closed", "hat_open", "perc", "tom", "crash", "ride", "shaker")
 PER_ROLE = 3
@@ -44,8 +45,7 @@ def find_hits(lanes: dict, others: np.ndarray | None, bpm: float, bar1: float, s
         m = audio.mono(x).astype(np.float32)
         if not len(m) or np.max(np.abs(m)) < 1e-4:
             continue
-        y22 = librosa.resample(m, orig_sr=sr, target_sr=22050)
-        on = librosa.onset.onset_detect(y=y22, sr=22050, units="time", backtrack=True)
+        on = [t for t, _ in smp.onsets(x, sr, percussive=True)]       # drum hits: aubio's hfc if it's there
         on = [t for t in on if t * sr < len(m) - sr * 0.05]
         peak_all = float(np.max(np.abs(m)))
         hop = 256

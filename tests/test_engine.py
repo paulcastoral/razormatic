@@ -886,3 +886,53 @@ def test_cloud_gpu_code_runs_and_reports_errors(tmp_path):
     finally:
         deformer.Separator.separate = orig
     assert out[-1][0] == "error" and "CUDA out of memory" in out[-1][1]
+
+
+def _hits_pattern(sr=44100):
+    """8 hits a quarter second apart, alternating loud and quiet, plus a soft ghost note."""
+    x = np.zeros(sr * 2, np.float32)
+    rng = np.random.default_rng(1)
+    for i in range(8):
+        a = int(i * 0.25 * sr)
+        x[a:a + 3000] += (rng.standard_normal(3000) * np.exp(-np.arange(3000) / 400) * (1.0 if i % 2 == 0 else 0.35)).astype(np.float32)
+    g = int(1.125 * sr)
+    x[g:g + 1500] += (rng.standard_normal(1500) * np.exp(-np.arange(1500) / 200) * 0.08).astype(np.float32)
+    return x, sr
+
+
+def test_onsets_find_hits_and_keep_the_strongest(monkeypatch):
+    from razormatic import sampler as smp
+    x, sr = _hits_pattern()
+    for with_aubio in (True, False):
+        if not with_aubio:
+            monkeypatch.setattr(smp, "_aubio", lambda: None)
+        elif smp._aubio() is None:
+            continue
+        hits = smp.onsets(x, sr, percussive=True)
+        times = [t for t, _ in hits]
+        for i in range(8):                               # every hit found, within 15 ms, never late
+            near = [t for t in times if abs(t - i * 0.25) < 0.015]
+            assert near, (with_aubio, i, times)
+        four = smp.strongest(hits, 4)
+        assert four[0] == 0.0 and len(four) == 4
+        loud = [round(t / 0.25) for t in four[1:]]
+        assert all(k % 2 == 0 for k in loud), (with_aubio, four)    # the loud ones, not every nth
+    pts = smp.slice_points(np.stack([x, x], 1), "transient", max_slices=16, sr=sr)
+    assert len(pts) >= 8 and pts[0] == 0.0
+
+
+def test_root_pitch_with_and_without_aubio(monkeypatch):
+    from razormatic import sampler as smp
+    sr = 44100
+    t = np.arange(sr) / sr
+    tone = 0.4 * sum(np.sin(2 * np.pi * 220 * k * t) / k for k in (1, 2, 3))     # A3
+    for with_aubio in (True, False):
+        if not with_aubio:
+            monkeypatch.setattr(smp, "_aubio", lambda: None)
+        elif smp._aubio() is None:
+            continue
+        r = smp.detect_pitch(np.stack([tone, tone], 1).astype(np.float32), sr)
+        assert r and r["note"] == "A" and abs(r["midi"] - 57) < 0.3, (with_aubio, r)
+    noise = np.random.default_rng(0).standard_normal(sr).astype(np.float32) * 0.3
+    monkeypatch.undo()
+    assert smp._aubio_pitch(noise, sr) is None               # noise: aubio isn't sure, so no root from it

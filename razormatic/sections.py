@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import numpy as np
 
-KINDS = ["Intro", "Verse", "Pre-chorus", "Chorus", "Bridge", "Instrumental", "Build", "Drop", "Break", "Outro"]
+KINDS = ["Intro", "Verse", "Pre-chorus", "Chorus", "Bridge", "Instrumental", "Solo", "Build", "Drop", "Break", "Outro"]
 SR = 22050
 MIN_CHANGE = 0.75   # about a 4-5 dB shift in the drums / vocals / low end, or a clear change of chords
 

@@ -36,6 +36,9 @@ dependencies = [
     # sampler: transient slicing and root pitch. PyPI's aubio (0.4.9, 2019) won't build on current
     # Python; this commit does (needs Xcode command line tools). Razormatic falls back to librosa without it.
     "aubio @ git+https://github.com/aubio/aubio@ad5cf975aed08cc4562dd008cf9f83b12b82ffb8",
+    # song sections (intro / verse / chorus ...): all-in-one, via the fork that needs no NATTEN
+    # (plain PyTorch) and no madmom-from-git. CPU only; Razormatic's own detection is the fallback.
+    "all-in-one-infer>=3.1",
 ]
 
 [project.optional-dependencies]

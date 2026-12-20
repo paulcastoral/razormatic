@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import threading
 import os
 import re
@@ -25,6 +26,8 @@ from . import pads as pads_mod
 from . import sections as sections_mod
 from . import export as export_mod
 from .warp import warp_to_grid
+
+log = logging.getLogger("razormatic")
 
 HOME = Path.home() / "Razormatic"
 PROJECTS = HOME / "projects"
@@ -887,6 +890,10 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin):
             for name, f in files.items():
                 (self.path("stems", f"wave_{name}.json")).write_text(json.dumps(audio.rgb_waveform(audio.load(f))))
             self.meta["out"]["stems"] = [s for s in stems_mod.STEMS if s in files]
+            try:
+                self.sections(redo=True, progress=lambda p, m: progress(0.93 + p * 0.06, m))
+            except Exception as e:
+                log.warning("sections: %s", e)
         elif do_stems:
             self.meta["out"]["stems_note"] = "Demucs isn't installed, so the track stays as one lane."
         self.meta["stage"] = "ready"
@@ -945,12 +952,31 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin):
         return {"mix": self.path("warped.wav")}
 
     # ------------------------------------------------------------ song sections
-    def sections(self, redo: bool = False) -> list:
-        """Intro / verse / build / drop / break / outro, in seconds of the warped track.
-        Worked out the first time they're asked for (or on redo), then kept with any hand edits."""
+    def sections(self, redo: bool = False, progress=lambda p, m: None, quick: bool = False) -> list:
+        """Intro / verse / chorus / break / outro, in seconds of the warped track.
+        From all-in-one when it's installed and the song has stems (starts snapped to the grid);
+        otherwise Razormatic's own detection. Worked out the first time they're asked for (or on
+        redo), then kept with any hand edits."""
         out = self.meta["out"]
         if out.get("sections") and not redo:
             return out["sections"]
+        from . import structure
+        lanes = self.lane_files() if out.get("stems") else {}
+        lanes = {k: v for k, v in lanes.items() if k != "mix"}
+        if structure.available() and lanes and not quick:     # quick: Razormatic's own, in a second
+            try:
+                work = self.path("structure")
+                four = structure.four_stems(lanes, self.path("warped.wav"), work / "stems")
+                segs = structure.analyze(four, work, progress)
+                out["sections"] = structure.to_sections(segs, out["duration"], out["bpm"], out["bar1"])
+                out["sections_by"] = "all-in-one"
+                out["sections_raw"] = segs
+                shutil.rmtree(work, ignore_errors=True)
+                self.save()
+                return out["sections"]
+            except Exception as e:                 # never lose the song over it: fall back
+                log.warning("all-in-one: %s; using Razormatic's own section detection", e)
+                out["sections_note"] = f"all-in-one didn't work ({str(e)[:160]}), so these are Razormatic's own guesses"
         y = _load_cached(self.path("warped.wav"))
         stems = {}
         for k in ("drums", "bass", "vocals"):
@@ -958,6 +984,7 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin):
             if f.exists():
                 stems[k] = _load_cached(f)
         out["sections"] = sections_mod.detect(y, audio.SR, out["bpm"], out["bar1"], stems)
+        out["sections_by"] = "razormatic"
         self.save()
         return out["sections"]
 

@@ -936,3 +936,57 @@ def test_root_pitch_with_and_without_aubio(monkeypatch):
     noise = np.random.default_rng(0).standard_normal(sr).astype(np.float32) * 0.3
     monkeypatch.undo()
     assert smp._aubio_pitch(noise, sr) is None               # noise: aubio isn't sure, so no root from it
+
+
+def test_allin1_sections_snap_to_the_grid():
+    """all-in-one's segments -> sections starting on bar lines, labels mapped, start/end silence
+    folded in, starts less than a bar apart merged, repeats numbered."""
+    from razormatic import structure
+    bpm, bar1 = 120.0, 0.5            # a bar is 2 s, bars start at 0.5, 2.5, 4.5 ...
+    segs = [{"start": 0.0, "end": 0.4, "label": "start"},
+            {"start": 0.4, "end": 8.6, "label": "intro"},
+            {"start": 8.6, "end": 24.4, "label": "verse"},         # 8.6 -> bar line 8.5
+            {"start": 24.4, "end": 25.1, "label": "chorus"},       # under a bar after: not its own section
+            {"start": 25.1, "end": 40.4, "label": "chorus"},       # 25.1 -> 24.5
+            {"start": 40.4, "end": 56.6, "label": "verse"},
+            {"start": 56.6, "end": 60.0, "label": "end"}]
+    secs = structure.to_sections(segs, 60.0, bpm, bar1)
+    assert [(s["t0"], s["name"]) for s in secs] == [(0.0, "Intro"), (8.5, "Verse 1"), (24.5, "Chorus"), (40.5, "Verse 2")]
+    assert secs[-1]["t1"] == 60.0 and all(a["t1"] == b["t0"] for a, b in zip(secs, secs[1:]))
+    assert structure.to_sections([{"start": 0, "end": 5, "label": "start"}], 5.0, bpm, bar1)[0]["kind"] == "Verse"
+
+
+def test_allin1_gets_four_stems_and_falls_back(tmp_path, monkeypatch):
+    """Parts and extra lanes are folded into drums / bass / vocals / other; if all-in-one fails
+    the song still gets sections (Razormatic's own)."""
+    import soundfile as sf
+    from razormatic import structure
+    sr = 44100
+    one = lambda v: np.full((sr, 2), v, np.float32)
+    files = {}
+    for name, v in {"drums.kick": 0.1, "drums.snare": 0.2, "bass": 0.3, "vocals": 0.05, "horns": 0.01, "strings": 0.02}.items():
+        files[name] = tmp_path / f"{name}.wav"
+        sf.write(files[name], one(v), sr, subtype="FLOAT")
+    mix = tmp_path / "mix.wav"
+    sf.write(mix, one(0.68), sr, subtype="FLOAT")
+    four = structure.four_stems(files, mix, tmp_path / "four")
+    level = {k: round(float(sf.read(str(f))[0][100, 0]), 3) for k, f in four.items()}
+    assert level == {"drums": 0.3, "bass": 0.3, "vocals": 0.05, "other": 0.03}
+
+    # all-in-one failing: the real Project.sections falls back to Razormatic's own detection
+    from razormatic import project as project_mod
+    sf.write(tmp_path / "warped.wav", np.tile(one(0.2), (16, 1)), sr, subtype="FLOAT")
+
+    class Stub:
+        meta = {"out": {"stems": ["drums", "bass"], "duration": 16.0, "bpm": 120.0, "bar1": 0.0}}
+        def lane_files(self):
+            return {"drums": files["drums.kick"], "bass": files["bass"]}
+        def path(self, *parts):
+            return tmp_path.joinpath(*parts)
+        def save(self):
+            pass
+    monkeypatch.setattr(structure, "available", lambda: True)
+    monkeypatch.setattr(structure, "analyze", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no model")))
+    stub = Stub()
+    secs = project_mod.Project.sections(stub, redo=True)
+    assert secs and stub.meta["out"]["sections_by"] == "razormatic" and "no model" in stub.meta["out"]["sections_note"]

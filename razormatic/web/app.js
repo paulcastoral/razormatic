@@ -1152,6 +1152,9 @@ document.addEventListener("keydown", async (e) => {
   if (S.project && S.screen !== "home" && !e.metaKey && !e.ctrlKey && !e.altKey && ["Digit1", "Digit2", "Digit3", "Digit4"].includes(e.code)) {
     showTab({ Digit1: "grid", Digit2: "main", Digit3: "stems", Digit4: "samp" }[e.code]).catch(alertErr); return;
   }
+  if ((S.screen === "main" || S.screen === "stems") && (e.code === "BracketLeft" || e.code === "BracketRight") && !e.metaKey && !e.ctrlKey) {
+    e.preventDefault(); jumpCue(e.code === "BracketRight" ? 1 : -1); return;
+  }
   if (S.screen === "stems") { stemsKey(e); return; }
   if (S.screen === "samp") {
     if (HV.prev) {
@@ -1615,7 +1618,7 @@ $("#mOvGrip").addEventListener("dblclick", () => {
 
 // ------------------------------------------------------------ song sections (rekordbox-style phrases)
 const SEC_COLORS = { Intro: "#5b8def", Verse: "#8b7cf6", "Pre-chorus": "#c084fc", Chorus: "#f25f5c", Bridge: "#2ec4b6",
-  Instrumental: "#f4a259", Build: "#f6c445", Drop: "#ef476f", Break: "#3fa7d6", Outro: "#64748b" };
+  Instrumental: "#f4a259", Solo: "#e9c46a", Build: "#f6c445", Drop: "#ef476f", Break: "#3fa7d6", Outro: "#64748b" };
 const SEC_KINDS = Object.keys(SEC_COLORS);
 S.sections = [];
 // where each section plays in the song, through the edit-mode arrangement (a repeated drop shows twice)
@@ -1665,7 +1668,39 @@ function drawSections(t0, t1) {
     oc.ctx.fillStyle = bl.si < 0 ? "#9aa4b5" : SEC_COLORS[S.sections[bl.si].kind] || "#888";
     oc.ctx.fillRect((bl.a / dur) * oc.w, oc.h - 4, Math.max(1, ((bl.b - bl.a) / dur) * oc.w - 1), 4);
   }
+  // auto-cues: a numbered flag at each section start (memory-cue style), [ and ] jump between them
+  oc.ctx.font = "700 9px JetBrains Mono, Menlo, monospace"; oc.ctx.textBaseline = "top";
+  cuePoints().forEach((c, i) => {
+    const x = Math.round((c.t / dur) * oc.w), col = c.color;
+    oc.ctx.fillStyle = col;
+    oc.ctx.beginPath(); oc.ctx.moveTo(x, 0); oc.ctx.lineTo(x + 7, 0); oc.ctx.lineTo(x, 7); oc.ctx.closePath(); oc.ctx.fill();
+    oc.ctx.fillRect(x, 0, 1, oc.h - 4);
+    oc.ctx.globalAlpha = 0.9; oc.ctx.fillText(String(i + 1), x + 3, 8); oc.ctx.globalAlpha = 1;
+  });
 }
+// ------------------------------------------------------------ auto-cues (section starts)
+function cuePoints() {
+  if (!S.sections || !S.sections.length) return [];
+  const seen = new Set(), out = [];
+  for (const bl of secBlocks()) {
+    const t = Math.round(bl.a * 1000) / 1000;
+    if (seen.has(t)) continue;
+    seen.add(t);
+    out.push({ t: bl.a, name: bl.si < 0 ? bl.name : S.sections[bl.si].name,
+      color: bl.si < 0 ? "#9aa4b5" : SEC_COLORS[S.sections[bl.si].kind] || "#888" });
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+function jumpCue(dir) {
+  const cues = cuePoints();
+  if (!cues.length) return;
+  const now = P.playing ? P.now() : P.pos;
+  const c = dir > 0 ? cues.find((x) => x.t > now + 0.05) : [...cues].reverse().find((x) => x.t < now - (P.playing ? 0.6 : 0.05));
+  const target = c || (dir > 0 ? cues[cues.length - 1] : cues[0]);
+  P.seek(target.t).catch(() => {});
+  flash(`Cue ${cues.indexOf(target) + 1} · ${target.name}`);
+}
+
 function secAt(e) {
   const r = $("#mSecWrap").getBoundingClientRect(), t = S.main.view0 + ((e.clientX - r.left) / r.width) * mainSpan();
   return { t, bl: secBlocks().find((b) => t >= b.a && t < b.b) };
@@ -1699,7 +1734,8 @@ function openSecMenu(bl, t, x, y) {
     <button class="smi" data-a="split" ${canSplit ? "" : "disabled"}>Split at ${barPos(snapBeat(t, 4) + 1e-3)}</button>
     <button class="smi" data-a="merge" ${bl.si < S.sections.length - 1 ? "" : "disabled"}>Merge with the next section</button>
     <button class="smi" data-a="select">Select it in edit mode</button>
-    <button class="smi dim" data-a="redetect">Detect all sections again</button>`;
+    <button class="smi dim" data-a="redetect">Detect all sections again${S.status && S.status.structure ? " (all-in-one)" : ""}</button>
+    <div class="smh dim tiny">${S.project.out.sections_by === "all-in-one" ? "Sections by all-in-one, snapped to the grid" : "Sections by Razormatic's own detection"}</div>`;
   m.style.left = `${Math.min(x, innerWidth - 270)}px`; m.style.top = `${y + 10}px`;
   m.classList.remove("hidden");
   const close = () => m.classList.add("hidden");
@@ -1724,7 +1760,12 @@ function openSecMenu(bl, t, x, y) {
   m.querySelector('[data-a="redetect"]').onclick = async () => {
     close();
     if (!confirm("Detect the sections again? Your section edits will be replaced.")) return;
-    S.sections = await api("GET", `/api/projects/${S.project.id}/sections?redo=true`); drawMain();
+    try {
+      const { job } = await api("POST", `/api/projects/${S.project.id}/sections/redo`);
+      const r = await runJob(job, "Finding the song's sections");
+      S.sections = r.sections; S.project.out.sections_by = r.by; drawMain();
+      flash(r.by === "all-in-one" ? `Sections from all-in-one: ${r.sections.length}` : (r.note || "Sections from Razormatic's own detection"));
+    } catch (e) { alertErr(e); }
   };
 }
 document.addEventListener("mousedown", (e) => { if (!e.target.closest("#secMenu") && !e.target.closest("#mSecWrap")) $("#secMenu").classList.add("hidden"); });

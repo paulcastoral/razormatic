@@ -69,6 +69,7 @@ def status():
     from . import instsep
     return {"rubberband": have_rubberband(), "demucs": stems_mod.available(), "deeper": deepsep.available(),
             "instruments": instsep.available() or _cloud_on(), "labeler": labeler.available(),
+            "structure": _structure_ok(),
             "player": player().status()}
 
 
@@ -154,7 +155,20 @@ def get_sections(pid: str, redo: bool = False):
     p = get(pid)
     if not p.meta.get("out"):
         raise HTTPException(400, "Warp the track first")
-    return p.sections(redo)
+    # a song that's never had sections gets the quick ones on open; all-in-one runs on a new split,
+    # or from "Detect all sections again" (the job below)
+    return p.sections(redo, quick=True)
+
+
+@app.post("/api/projects/{pid}/sections/redo")
+def redo_sections(pid: str):
+    """Detect the sections again (all-in-one when it's installed): a job, it takes about a minute."""
+    p = get(pid)
+    if not p.meta.get("out"):
+        raise HTTPException(400, "Warp the track first")
+    return {"job": job(lambda progress: {"sections": p.sections(True, progress),
+                                         "by": p.meta["out"].get("sections_by"),
+                                         "note": p.meta["out"].get("sections_note")})}
 
 
 @app.put("/api/projects/{pid}/sections")
@@ -295,6 +309,11 @@ def library_search(q: str = "", stem: str | None = None, bpm_lo: float | None = 
                    camelot: str | None = None):
     bpm = (bpm_lo or 0, bpm_hi or 999) if bpm_lo or bpm_hi else None
     return {"items": library.search(q, stem, bpm, camelot), "root": str(sorter.ROOT), "vocab": str(labeler.VOCAB)}
+
+
+def _structure_ok() -> bool:
+    from . import structure
+    return structure.available()
 
 
 def _cloud_on() -> bool:

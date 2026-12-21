@@ -221,15 +221,18 @@ function drawGridLines(canvas, t0, t1, bpm, bar1, opts = {}) {
   const { ctx, w, h } = fit(canvas);
   const per = 60 / bpm, px = (t) => ((t - t0) / (t1 - t0)) * w;
   const showBeats = (t1 - t0) / per < 160;
+  const barPx = (4 * per / (t1 - t0)) * w, every = barPx >= 34 ? 0.25 : [1, 2, 4, 8, 16, 32].find((n) => barPx * n >= 34) || 32;
   const k0 = Math.floor((t0 - bar1) / per) - 1, k1 = Math.ceil((t1 - bar1) / per) + 1;
   for (let k = k0; k <= k1; k++) {
     const t = bar1 + k * per, x = px(t);
     const down = ((k % 4) + 4) % 4 === 0;
     if (!down && !showBeats) continue;
     if (!down && (t1 - t0) / per > 64) continue;
-    ctx.fillStyle = down ? "rgba(255,48,48,.9)" : "rgba(31,163,201,.6)";
-    ctx.fillRect(Math.round(x), 0, down ? 2 : 1, h);
-    if (down && opts.labels && (t1 - t0) / per <= 72 && x > -20 && k !== 0) {
+    // zoomed out: a line every 4, 8 or 16 bars, so the waveform isn't behind a red fence
+    if (k % (4 * every)) continue;
+    ctx.fillStyle = down ? (opts.soft ? "rgba(255,72,72,.4)" : "rgba(255,48,48,.9)") : opts.soft ? "rgba(31,163,201,.3)" : "rgba(31,163,201,.6)";
+    ctx.fillRect(Math.round(x), 0, down && !opts.soft ? 2 : 1, h);
+    if (down && opts.labels && x > -20 && k !== 0) {
       ctx.fillStyle = "#e8e8ea"; ctx.font = "10px JetBrains Mono, Menlo, monospace";
       ctx.fillText(`${k / 4 + 1}.1`, x + 4, 11);
     }
@@ -369,7 +372,7 @@ async function showGrid() {
     dn.classList.remove("hidden");
     dn.innerHTML = `<b>Tempo drifts ±${a.drift_max.toFixed(1)} BPM.</b> ${a.drift_max > 0.6 ? "Sounds like a live drummer or tape. " : ""}A fixed grid will straighten it so new drums sit tight.`;
   } else dn.classList.add("hidden");
-  $("#gBpmDet").textContent = `detected ${a.bpm_detected.toFixed(3)} · rounded to the grid`;
+  $("#gBpmDet").textContent = `detected ${a.bpm_detected.toFixed(3)}`;
   renderKeys(); renderMode(); fillBpm();
   S.grid.view0 = Math.max(0, g.bar1 - (60 / g.bpm) * 2);
   await P.load("source");
@@ -473,7 +476,7 @@ function drawGrid() {
   const oc = layer(ov, "v"), { ctx, w, h } = fit(oc);
   ctx.strokeStyle = "#ff7a2e"; ctx.lineWidth = 1.5;
   ctx.strokeRect((t0 / a.duration) * w, 1, (span / a.duration) * w, h - 2);
-  $("#gBar1").textContent = `1.1 at ${g.bar1.toFixed(3)} s · drag the red 1.1 flag, or double-click a hit`;
+  $("#gBar1").textContent = `1.1 at ${g.bar1.toFixed(3)} s`;
   drawDrift();
 }
 
@@ -3403,7 +3406,7 @@ function buildStemRows() {
         ${DEEPER[n] && !(S.project.out.split || {})[n] && S.status && (n === "other" ? S.status.instruments : S.status.deeper) ? `<button class="ms deep" title="Split deeper: ${esc(DEEPER[n])}">⇣</button>` : ""}
         ${libOf("stem", n) ? `<button class="ms lib in" title="In the library: ${esc(libOf("stem", n).tags.join(", ") || "no tags")}. Click to show it in Finder.">★</button>`
           : `<button class="ms lib" title="Add this whole stem to the library (CLAP tags it)">＋</button>`}
-        ${has ? `<button class="ms mute" title="Mute">M</button><button class="ms solo" title="Solo">S</button>` : `<span class="dim tiny">whole song</span>`}</div>
+        ${has ? `<button class="ms mute" title="Mute">M</button><button class="ms solo" title="Solo">S</button>` : ``}</div>
       <div class="canvaswrap"></div></div>`;
   }).join("");
   $$("#stLanes .strow").forEach((row) => {
@@ -3438,13 +3441,13 @@ function stemStates() {
 function drawStems() {
   if (S.screen !== "stems") return;
   const o = S.project.out, [a, b] = stView();
-  drawGridLines(layer($("#stRuler"), "g"), a, b, o.bpm, o.bar1, { labels: true });
+  drawGridLines(layer($("#stRuler"), "g"), a, b, o.bpm, o.bar1, { labels: true, soft: true });
   const hv = HV.items ? hvAll() : [];
   $$("#stLanes .strow").forEach((row) => {
     const n = row.dataset.lane, wrap = row.querySelector(".canvaswrap");
     drawWave(layer(wrap, "w"), S.waves[n] || S.waves.mix, a, b, { bg: "#0b0b0c", map: (t) => arrMap(t, n), gain: 1 });
     const g = layer(wrap, "g");
-    drawGridLines(g, a, b, o.bpm, o.bar1, {});
+    drawGridLines(g, a, b, o.bpm, o.bar1, { soft: true });
     const { ctx, w, h } = fit(layer(wrap, "o"));
     const x = (t) => ((t - a) / (b - a)) * w;
     for (const it of hv) if (it.lane === n) { ctx.fillStyle = HV_COL[it.kind]; ctx.fillRect(x(it.t0), h - 4, Math.max(2, x(it.t1) - x(it.t0)), 3); }

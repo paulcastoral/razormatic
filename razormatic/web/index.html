@@ -53,15 +53,19 @@
         <div class="lbl">ANALYSIS</div>
         <div id="gChecks" class="checks"></div>
       </div>
+      <div class="card">
+        <div class="lbl">KEY · pick if it sounds off</div>
+        <div id="gKeys" class="keys"></div>
+      </div>
       <div id="gDriftNote" class="note hidden"></div>
     </aside>
 
     <main class="colC">
       <div class="card grow">
         <div class="row">
-          <b class="h">GRID CHECK</b><span class="dim">click: playhead · double-click a hit: set 1.1 there · drag the 1.1 flag · pinch: zoom</span>
+          <b class="h">GRID CHECK</b><span class="dim one" title="click: playhead · double-click a hit: set 1.1 there · drag the 1.1 flag · pinch: zoom">double-click a hit to set 1.1 · drag the red flag · pinch to zoom</span>
           <div class="spacer"></div>
-          <label class="dim">view <select id="gZoom"><option value="" hidden>custom</option><option value="1">1 bar</option><option value="2">2 bars</option><option value="4">4 bars</option><option value="8" selected>8 bars</option><option value="16">16 bars</option><option value="32">32 bars</option></select></label>
+          <label class="dim nw">view <select id="gZoom"><option value="" hidden>custom</option><option value="1">1 bar</option><option value="2">2 bars</option><option value="4">4 bars</option><option value="8" selected>8 bars</option><option value="16">16 bars</option><option value="32">32 bars</option></select></label>
         </div>
         <div class="canvaswrap" id="gWrap"><div class="playhead" id="gHead"></div></div>
         <div class="canvaswrap small" id="gOvWrap"><div class="playhead" id="gOvHead"></div></div>
@@ -79,7 +83,7 @@
         </div>
       </div>
       <div class="card">
-        <div class="row"><b class="h">TEMPO ACROSS THE TRACK</b><span class="dim">grey bars: the song's real tempo, every two bars · <span style="color:#ff9a3c">orange line: what the warp will follow</span> (flat = steady, spikes = speeding up and slowing down)</span></div>
+        <div class="row"><b class="h">TEMPO</b><span class="dim one" title="Flat = steady; bars up or down = the playing speeds up or slows down">grey: how the song really moves · <span style="color:#ff9a3c">orange: what the warp follows</span></span></div>
         <div class="canvaswrap drift"><canvas id="gDrift"></canvas></div>
       </div>
     </main>
@@ -92,12 +96,8 @@
         <div class="row"><button class="btn f1" id="gHalf">½×</button><button class="btn f1" id="gDouble">2×</button><button class="btn f2" id="gTap">Tap tempo</button></div>
       </div>
       <div class="card">
-        <div class="lbl">KEY · pick if it sounds off</div>
-        <div id="gKeys" class="keys"></div>
-      </div>
-      <div class="card">
         <div class="lbl">GRID MODE</div>
-        <button class="opt" data-mode="fixed"><b>Fixed grid</b> · recommended<br><span>Warp onto a steady grid. Drift is gone; new drums and DJ mixing stay locked. Pick how below.</span></button>
+        <div class="modes"><button class="opt" data-mode="fixed" title="Warp onto a steady grid: new drums and DJ mixing stay locked. Pick how below."><b>Fixed grid</b><span>steady, mixes clean</span></button><button class="opt" data-mode="keep" title="Leave the original timing"><b>Keep the feel</b><span>original timing</span></button></div>
         <div class="wstyle" id="gWarp" title="How the warp follows the track">
           <span class="lbl">WARP</span>
           <button data-warp="auto" title="One speed if the tempo is already steady, Smooth if it drifts">Auto</button>
@@ -107,8 +107,7 @@
         </div>
         <div class="wwhat dim tiny" id="gWarpWhat"></div>
         <div class="wprev" id="gWarpPrevRow"><button class="btn" id="gWarpPrev" title="Warps 8 bars from the playhead with this style and loops them with a click. Click another style while it plays to compare.">▶ Preview 8 bars</button><span id="gWarpInfo" class="mono dim tiny"></span></div>
-        <button class="opt" data-mode="keep"><b>Keep the feel</b><br><span>Leave the original timing.</span></button>
-        <div class="wstyle" id="gStems" title="How to split the song into stems">
+        <div class="wstyle grid3" id="gStems" title="How to split the song into stems">
           <span class="lbl">STEMS</span>
           <button data-stems="none" title="Keep the song as one lane">None</button>
           <button data-stems="fast" title="Demucs: drums, bass, vocals, other. Quickest.">Fast · 4</button>
@@ -221,7 +220,7 @@
         <div class="sListHead"><span class="k">HARVEST</span><div class="spacer"></div>
           <button class="btn mini accent" id="hScan" title="Scan the song (as arranged) for clean drum hits, loops and breaks, and vocal phrases">Scan song</button></div>
         <div class="hFilt" id="hFilt"><button data-k="all" class="on">All</button><button data-k="hit">Hits</button><button data-k="loop">Loops</button><button data-k="vocal">Vocals</button></div>
-        <div id="hItems" class="hItems"><span class="dim">Scan the song and Razormatic suggests the cleanest kick, snare and hat hits, a loop or break from each section, and the vocal phrases. Click one to hear it, <b>Keep</b> to make it a sample.</span></div>
+        <div id="hItems" class="hItems"><span class="dim"><b>Scan song</b> finds clean drum hits, loops and vocal phrases. Click one to hear it, <b>Keep</b> to sample it.</span></div>
         <div class="row"><button class="btn mini" id="hKeepBest" disabled title="Keep the best hit of each kind, a drum loop and a vocal, then lay out the pads">Keep best + lay out pads</button></div>
       </div>
       <div class="sList panel">

@@ -493,9 +493,9 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 #samp .sItems{flex:1;min-height:0;overflow:auto}
 #samp .sMain{grid-area:main;display:flex;flex-direction:column;gap:6px;position:relative;padding:8px}
 #samp .swave{flex:1;min-height:200px;border-radius:9px;border:1px solid #1f2430;background:#07090d;cursor:text}
-#samp .wtools{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:flex;align-items:center;gap:6px;
+#samp .wtools{align-self:center;max-width:100%;overflow-x:auto;flex:none;display:flex;align-items:center;gap:6px;
   padding:6px 8px;border-radius:10px;background:rgba(16,19,26,.88);border:1px solid #2a3140;backdrop-filter:blur(6px);
-  box-shadow:0 6px 20px rgba(0,0,0,.45);white-space:nowrap;z-index:5}
+  white-space:nowrap}
 #samp .wtools .btn{height:26px;padding:0 9px;font-size:12px}
 #samp .wsep{width:1px;height:18px;background:#2a3140;margin:0 2px}
 #samp .sPads{grid-area:pads;width:auto;display:flex;flex-direction:column;gap:8px}
@@ -535,6 +535,32 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 }
 @media (max-height: 760px){
   #samp .pad{height:40px}
-  #samp .sBottom .panel{max-height:190px}
+  #samp .sBottom .panel{max-height:206px;gap:5px}
+  #samp .bUse .btn{height:27px}
+  #samp .genkit{height:34px!important;flex:none}
 }
 #samp .sBottom .panel > *{flex:none}
+
+/* ---------- tightening: nothing clipped at a laptop-size window ---------- */
+.h,.nw{white-space:nowrap;flex:none}
+.one{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+input.big{width:158px;-moz-appearance:textfield;appearance:textfield}
+input.big::-webkit-inner-spin-button,input.big::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.modes{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px}
+.modes .opt{padding:7px 9px;min-height:0;line-height:1.35}
+.modes .opt b,.modes .opt span{display:block}
+.wstyle button{white-space:nowrap;padding:0 4px}
+.wstyle.grid3{display:grid;grid-template-columns:repeat(6,1fr);gap:4px}
+.wstyle.grid3 .lbl{grid-column:1/-1;margin:4px 0 0}
+.wstyle.grid3 button{grid-column:span 2}
+.wstyle.grid3 button:nth-of-type(n+4){grid-column:span 3}
+/* stem names get the room; split / add show on hover */
+.strow .sthead .deep,.strow .sthead .lib:not(.in){display:none}
+.strow:hover .sthead .deep,.strow:hover .sthead .lib{display:inline-block}
+/* copy lanes: a long name stops before the fold arrow */
+.lane .head .nm{padding-right:20px;min-width:0}
+.lane .head:has(.deep) .nm{padding-right:74px}
+.lane .head .nm .lt{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.detail:not(.big) .dbody .col{gap:5px}
+.detail:not(.big) .dbody .col > .btn{height:26px}
+.detail:not(.big){height:154px}

@@ -564,3 +564,8 @@ input.big::-webkit-inner-spin-button,input.big::-webkit-outer-spin-button{-webki
 .detail:not(.big) .dbody .col{gap:5px}
 .detail:not(.big) .dbody .col > .btn{height:26px}
 .detail:not(.big){height:154px}
+/* EQ shows on the selected lane only, so more lanes fit */
+.lane:not(.sel):not(.folded){height:74px}
+.lane:not(.sel) .eq{display:none}
+.lane.eqon:not(.sel) .nm > .dim{display:none}
+.lane.eqon:not(.sel) .nm::after{content:"EQ";flex:none;font-size:9px;font-weight:700;color:var(--accent);border:1px solid var(--accent);border-radius:4px;padding:0 4px}

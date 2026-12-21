@@ -186,7 +186,8 @@ function drawSpectral(canvas, wave, t0, t1, opts = {}) {
   let avg = [0, 0, 0], cnt = 0, top = 1;
   for (let x = 0; x < w; x++) {
     const ta = M(t0 + (x / w) * (t1 - t0)), tb = M(t0 + ((x + 1) / w) * (t1 - t0));
-    let a = Math.floor(ta * ps), b = Math.max(a + 1, Math.ceil(tb * ps));
+    const most = Math.ceil(((t1 - t0) / w) * ps) + 1;              // across an edit join, tb is somewhere else in the song
+    let a = Math.floor(ta * ps), b = Math.min(a + most, Math.max(a + 1, Math.ceil(tb * ps)));
     a = Math.max(0, a); b = Math.min(n, b);
     if (ta < 0 || a >= n || b <= a) { cols.push(null); continue; }
     let pk = 0, lo = 0, mi = 0, hi = 0;
@@ -747,10 +748,14 @@ async function showMain() {
   S.loaded = p.id;
 }
 
+// the selected lane is taller (its EQ shows): redraw when a lane changes height
+let sizeT = 0;
+const laneSizes = new ResizeObserver(() => { cancelAnimationFrame(sizeT); sizeT = requestAnimationFrame(drawMain); });
 let rulerReady = false;
 function buildLanes(names) {
   if (!rulerReady) { attachRulerLoop(); rulerReady = true; }
   const box = $("#lanes"); box.innerHTML = "";
+  laneSizes.disconnect();
   updateStatus();
   for (const n of names) {
     const el = document.createElement("div");
@@ -766,6 +771,7 @@ function buildLanes(names) {
       <div class="eq">${["low", "mid", "high"].map((b) => `<label title="${b} · double-click resets · all the way down kills it"><span>${b === "low" ? "LO" : b === "mid" ? "MID" : "HI"}</span><input type="range" min="-24" max="6" step="0.5" value="${st[`eq_${b}`] || 0}" data-eq="eq_${b}"><em class="mono">0</em></label>`).join("")}</div></div>
       <div class="canvaswrap"></div>`;
     box.appendChild(el);
+    laneSizes.observe(el);
     const dp = el.querySelector(".deep");
     if (dp) dp.onclick = (e) => { e.stopPropagation(); (dp.dataset.deep ? splitDeeper(dp.dataset.deep) : joinDeeper(dp.dataset.join)).catch(alertErr); };
     if (S.folded && S.folded[n]) el.classList.add("folded");
@@ -816,6 +822,7 @@ function laneChanged(n) {
       inp.closest("label").classList.toggle("moved", val !== 0);
     });
     el.classList.toggle("off", solo ? !v.solo : v.mute);
+    el.classList.toggle("eqon", !!(v.eq_low || v.eq_mid || v.eq_high));      // a small EQ mark while the sliders are tucked away
   }
   if (S.sel === n) selectLane(n);
   drawMain();
@@ -1386,7 +1393,7 @@ function drawSamplesLane(canvas, t0, t1, o, off, lane = "samples") {
       ctx.globalAlpha = 1;
       ctx.save(); ctx.beginPath(); ctx.rect(x0, 0, x1 - x0, strip); ctx.clip();
       ctx.fillStyle = "rgba(17,18,20,.9)"; ctx.font = "600 11px Inter, -apple-system, sans-serif";
-      ctx.fillText(bx.r ? `↻ ${bx.r + 1}` : info.name, x0 + 5, 12); ctx.restore();
+      ctx.fillText(bx.r ? `↻ ${bx.r + 1}` : shortName(info.name), x0 + 5, 12); ctx.restore();
     }
     if (S.selClips.has(c.id) || S.selClip === c.id) {
       const bxs = clipBoxes(c); if (!bxs.length) continue;
@@ -1532,7 +1539,7 @@ function selectSamplesLane() {
 async function sampleChips(box) {
   const r = await api("GET", `/api/projects/${S.project.id}/samples`);
   if (!box.isConnected) return;
-  box.innerHTML = r.samples.length ? r.samples.slice(0, 24).map((x) => `<button draggable="true" class="chip" data-sid="${x.id}" title="${esc(x.label)}">${esc(x.name)}</button>`).join("")
+  box.innerHTML = r.samples.length ? r.samples.slice(0, 24).map((x) => `<button draggable="true" class="chip" data-sid="${x.id}" title="${esc(x.name)} · ${esc(x.label)}">${esc(shortName(x.name))}</button>`).join("")
     : `<span class="dim">No samples yet</span>`;
   $$(".slchips .chip").forEach((b) => {
     b.ondragstart = (e) => { e.dataTransfer.setData("text/x-sid", b.dataset.sid); e.dataTransfer.effectAllowed = "copy"; };
@@ -1550,7 +1557,7 @@ function selectClip(cid) {
   const info = S.clipPeaks[c.sid] || { secs: 0, name: "?" }, per = 60 / S.project.out.bpm;
   const beats = info.secs / per, whole = Math.abs(beats - Math.round(beats)) < 0.01;
   $("#dTitle").textContent = `${lane === "samples" ? "SAMPLES LANE" : (copyLane(lane) || { name: "COPY" }).name.toUpperCase()} · CLIP`;
-  $("#dSub").textContent = info.name;
+  $("#dSub").textContent = shortName(info.name);
   $("#dBody").innerHTML = `
     <div class="col"><span class="k">POSITION</span><span class="mono big2">${barPos(c.at)}</span><span class="mono dim">${c.at.toFixed(3)} s</span></div>
     <div class="col"><span class="k">LENGTH</span><span class="mono big2" style="color:${whole ? "#7fe0a5" : ""}">${whole ? Math.round(beats) : beats.toFixed(2)} beats${whole ? " ✓" : ""}</span><span class="mono dim">${info.secs.toFixed(3)} s each</span></div>
@@ -2395,7 +2402,7 @@ async function selectStepLane(n) {
   $("#dTitle").textContent = `STEPS · ${lane.name.toUpperCase()}`;
   $("#dSub").textContent = "click steps on / off · drag to paint · shift-click sets velocity · drag the lane's ends to change where it plays";
   // names without the song name in front, so "drums 2.1 03" fits
-  const short = (nm) => { const pre = S.project.name + " "; return nm && nm.startsWith(pre) ? nm.slice(pre.length) : nm; };
+  const short = shortName;
   const opts = (sel) => SE.list.map((x) => `<option value="${x.id}"${x.id === sel ? " selected" : ""}>${esc(short(x.name))}</option>`).join("");
   const N = lane.bars * STEPS;
   const cells = (r, ri) => Array.from({ length: N }, (_, i) => {
@@ -2628,7 +2635,7 @@ async function loadSample(sid) {
 function sDur() { return SM.data ? SM.data.sample.duration : 1; }
 
 function renderSampler() {
-  $("#sItems").innerHTML = SM.list.length ? SM.list.map((x) => `<div draggable="true" role="button" tabindex="0" title="Drag onto the Samples lane · double-click the name to rename" data-sid="${x.id}" class="sitem${x.id === SM.sid ? " on" : ""}"><span class="sdel" data-del="1" title="Delete this sample">×</span><b title="Double-click to rename">${libStar("sample", x.id)}<span class="sname-t">${esc(x.name)}</span></b><small>${esc(x.label)}</small>${tagMini(libTags("sample", x.id, x.tags))}</div>`).join("")
+  $("#sItems").innerHTML = SM.list.length ? SM.list.map((x) => `<div draggable="true" role="button" tabindex="0" title="Drag onto the Samples lane · double-click the name to rename" data-sid="${x.id}" class="sitem${x.id === SM.sid ? " on" : ""}"><span class="sdel" data-del="1" title="Delete this sample">×</span><b title="Double-click to rename">${libStar("sample", x.id)}<span class="sname-t">${esc(shortName(x.name))}</span></b><small>${esc(x.label)}</small>${tagMini(libTags("sample", x.id, x.tags))}</div>`).join("")
     : `<span class="dim">Drag on a lane to select a range, then <b>Send to Sampler</b>. Or drop audio files here.</span>`;
   $$("#sItems .sitem").forEach((b) => {
     b.onclick = (e) => {
@@ -3037,7 +3044,7 @@ function padTitle(pd, i) {
   if (!pd) return `Pad ${i + 1} · ${PAD_SECTIONS[i >> 2]} · empty`;
   const how = pd.mode ? `\n${pd.mode} · Quantize ${pd.quantize ? "on" : "off"} · Master Tempo ${pd.master_tempo ? "on" : "off"}${pd.choke ? ` · choke group ${pd.choke}` : ""}` : "";
   const lib = libOf("pad", padRef(pd)), tags = lib ? lib.tags : pd.tags;
-  return `Pad ${i + 1} · ${pd.name}${pd.role ? ` (${PAD_ROLE[pd.role] || pd.role})` : ""}${how}${tags && tags.length ? `\ntags: ${tags.join(", ")}` : ""}${lib ? "\n★ in the library" : ""}`;
+  return `Pad ${i + 1} · ${shortName(pd.name)}${pd.role ? ` (${PAD_ROLE[pd.role] || pd.role})` : ""}${how}${tags && tags.length ? `\ntags: ${tags.join(", ")}` : ""}${lib ? "\n★ in the library" : ""}`;
 }
 function renderPads() {
   $("#sPadGrid").innerHTML = SM.pads.map((pd, i) => `<div class="pad${pd ? " full" : ""} sec${i >> 2}" data-i="${i}" title="${esc(padTitle(pd, i))}">${i + 1}${pd && pd.role ? `<em>${PAD_ROLE[pd.role] || ""}</em>` : ""}${pd && pd.choke ? `<i title="choke group ${pd.choke}">⊘</i>` : ""}${pd && libOf("pad", padRef(pd)) ? `<b class="padlib">★</b>` : ""}<button class="add" data-add="${i}" title="Put the current sample on pad ${i + 1}">＋</button></div>`).join("");
@@ -3445,7 +3452,7 @@ function drawStems() {
   const hv = HV.items ? hvAll() : [];
   $$("#stLanes .strow").forEach((row) => {
     const n = row.dataset.lane, wrap = row.querySelector(".canvaswrap");
-    drawWave(layer(wrap, "w"), S.waves[n] || S.waves.mix, a, b, { bg: "#0b0b0c", map: (t) => arrMap(t, n), gain: 1 });
+    drawSpectral(layer(wrap, "w"), S.waves[n] || S.waves.mix, a, b, { map: (t) => arrMap(t, n) });
     const g = layer(wrap, "g");
     drawGridLines(g, a, b, o.bpm, o.bar1, { soft: true });
     const { ctx, w, h } = fit(layer(wrap, "o"));
@@ -3546,7 +3553,7 @@ async function keepSel(open) {
   if (open) { SM.sid = res.sample.id; await openSampler(res.sample.id); return res.sample; }
   await loadTray();
   drawStems();
-  flash(`Kept ${res.sample.name}`);
+  flash(`Kept ${shortName(res.sample.name)}`);
   return res.sample;
 }
 async function loadTray() {
@@ -3554,8 +3561,8 @@ async function loadTray() {
   STM.tray = r.samples;
   const box = $("#stTrayItems");
   $("#stTrayHint").classList.toggle("hidden", r.samples.length > 3);
-  box.innerHTML = r.samples.map((x) => `<button class="tchip${STM.fresh.has(x.id) ? " new" : ""}" data-sid="${x.id}" title="${esc(x.label)} · click plays · double-click opens in the Sampler">
-    <i style="background:${laneColor(x.lane === "import" ? "samples" : x.lane || "samples")}"></i><b>${libStar("sample", x.id)}${esc(x.name)}</b><small>${esc(libTags("sample", x.id, x.tags).slice(0, 3).join(" · ") || x.label)}</small></button>`).join("");
+  box.innerHTML = r.samples.map((x) => `<button class="tchip${STM.fresh.has(x.id) ? " new" : ""}" data-sid="${x.id}" title="${esc(x.name)} · ${esc(x.label)} · click plays · double-click opens in the Sampler">
+    <i style="background:${laneColor(x.lane === "import" ? "samples" : x.lane || "samples")}"></i><b>${libStar("sample", x.id)}${esc(shortName(x.name))}</b><small>${esc(libTags("sample", x.id, x.tags).slice(0, 3).join(" · ") || x.label)}</small></button>`).join("");
   $$("#stTrayItems .tchip").forEach((b) => {
     b.onclick = () => trayPlay(b.dataset.sid).catch(alertErr);
     b.ondblclick = () => openSampler(b.dataset.sid).catch(alertErr);
@@ -3613,6 +3620,12 @@ const libOf = (kind, ref) => LIB.byKey[libKey(kind, ref)];
 function libTags(kind, ref, fallback) { const it = libOf(kind, ref); return it ? it.tags : fallback || []; }
 const padMs = (v) => Math.floor((v || 0) * 1000 + 0.5);
 const padRef = (p) => `${p.sid}-${padMs(p.params.start)}-${padMs(p.params.end)}`;       // the same as pad_ref in project.py
+// a sample's name inside its own song: without the song's title in front (the file, bank and library names keep it)
+function shortName(nm) {
+  const pre = S.project ? `${S.project.name} ` : "", s = String(nm ?? "");
+  const cut = pre && s.startsWith(pre) ? s.slice(pre.length).trim() : "";
+  return cut ? cut[0].toUpperCase() + cut.slice(1) : s;
+}
 const libStar = (kind, ref) => (libOf(kind, ref) ? `<span class="libstar" title="In the library">★</span>` : "");
 const tagMini = (tags) => (tags && tags.length ? `<span class="tagmini">${tags.slice(0, 3).map(esc).join(" · ")}</span>` : "");
 async function loadLib(force) {

@@ -67,7 +67,8 @@ image = (
     .pip_install("torch>=2.6", "numpy", "soundfile", "huggingface_hub>=0.34",
                  "git+https://github.com/facebookresearch/DeFormer")
     .run_function(_fetch_weights)
-    .env({"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"})
+    .env({"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+          "RAZORMATIC_MODAL_GPU": GPU})       # so the container picks the batch size for its own GPU
     .add_local_python_source("razormatic")      # the same memory slicing as on the Mac (instsep)
 )
 app = modal.App(APP, image=image)
@@ -152,11 +153,12 @@ def available() -> tuple[bool, str]:
 
 
 def code_version() -> str:
-    """A fingerprint of what runs on Modal (this file and instsep.py): when it changes, the app
+    """A fingerprint of what runs on Modal (this file, instsep.py and the GPU): when it changes, the app
     is redeployed."""
     import hashlib
     h = hashlib.sha256(Path(__file__).read_bytes())
     h.update((Path(__file__).parent / "instsep.py").read_bytes())
+    h.update(GPU.encode())                   # a different GPU is a different deployment
     return h.hexdigest()[:16]
 
 

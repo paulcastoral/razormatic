@@ -37,8 +37,6 @@ def bar_label(t: float, bpm: float, bar1: float) -> str:
 
 def find_hits(lanes: dict, others: np.ndarray | None, bpm: float, bar1: float, sr: int = audio.SR) -> list[dict]:
     """lanes: {lane name: audio} to look for hits in."""
-    import librosa
-
     out = []
     om = audio.mono(others) if others is not None else None
     for lane, x in lanes.items():

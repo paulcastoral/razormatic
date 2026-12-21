@@ -14,6 +14,7 @@ from pathlib import Path
 from fastapi import Body, FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 import numpy as np
 import soundfile as sf
 
@@ -28,13 +29,17 @@ WEB = Path(__file__).parent / "web"
 app = FastAPI(title="Razormatic")
 JOBS: dict[str, dict] = {}
 _player: Player | None = None
+_player_lock = threading.Lock()
+# only this Mac's own pages: a web page that points its own name at 127.0.0.1 gets nothing
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 
 
 def player() -> Player:
     global _player
-    if _player is None:
-        _player = Player()
-    return _player
+    with _player_lock:                 # the page's first requests come together: still one player
+        if _player is None:
+            _player = Player()
+        return _player
 
 
 def job(fn, *args) -> str:
@@ -79,7 +84,7 @@ def projects():
 
 
 @app.post("/api/projects")
-async def create(file: UploadFile = File(...)):
+def create(file: UploadFile = File(...)):
     with tempfile.NamedTemporaryFile(delete=False, suffix=Path(file.filename or "x.wav").suffix) as tmp:
         shutil.copyfileobj(file.file, tmp)
     try:
@@ -446,11 +451,10 @@ def edit_pad(pid: str, i: int, body: dict):
     pads = p.pads()
     if not 0 <= i < 16 or not pads[i]:
         raise HTTPException(404, "Empty pad")
-    for k in ("start", "end"):
-        if k in body:
-            pads[i]["params"][k] = round(max(0.0, float(body[k])), 6)
-    if pads[i]["params"].get("end") and pads[i]["params"]["end"] - (pads[i]["params"].get("start") or 0) < 0.005:
+    new = {**pads[i]["params"], **{k: round(max(0.0, float(body[k])), 6) for k in ("start", "end") if k in body}}
+    if new.get("end") and new["end"] - (new.get("start") or 0) < 0.005:
         raise HTTPException(400, "That slice would be empty")
+    pads[i]["params"] = new
     p.save()
     return {"pads": pads}
 
@@ -470,7 +474,7 @@ AUDIO_EXT = {".wav", ".aif", ".aiff", ".flac", ".mp3", ".m4a", ".ogg"}
 
 
 @app.post("/api/projects/{pid}/samples/import")
-async def import_samples(pid: str, files: list[UploadFile] = File(...)):
+def import_samples(pid: str, files: list[UploadFile] = File(...)):
     """Drop audio files in as samples (one-shots, or loops fitted to the song tempo)."""
     p = get(pid)
     out, errors = [], []
@@ -852,6 +856,14 @@ def player_preview(body: dict):
         p = get(body["project"])
         _sample_or_404(p, body["sid"])
         player().preview(p.rendered_sample(body["sid"]), body.get("loop"))
+    elif body.get("pad") is not None or body.get("step"):     # a pad, or a step row: {step: [lane, row]}
+        p = get(body["project"])
+        try:
+            r = p.pads()[int(body["pad"])] if body.get("pad") is not None else p.step_lane(body["step"][0])["rows"][int(body["step"][1])]
+            x = p.rendered_sample(r["sid"], r.get("params"))
+        except (KeyError, IndexError, StopIteration, TypeError):
+            raise HTTPException(404, "Nothing there to play")
+        player().preview(x, loop=False)
     else:
         player().preview(loop=body.get("loop"))
     return player().status()

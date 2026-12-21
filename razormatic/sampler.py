@@ -357,7 +357,7 @@ def slice_points(x: np.ndarray, mode: str = "transient", bpm: float | None = Non
 
 # ------------------------------------------------------------------ output
 def safe_name(name: str) -> str:
-    keep = "".join(c if c.isalnum() or c in " ._-" else "_" for c in name).strip()
+    keep = "".join(c if c.isalnum() or c in " ._-" else "_" for c in name).strip(" .")   # never "..": that's a folder
     return keep or "sample"
 
 

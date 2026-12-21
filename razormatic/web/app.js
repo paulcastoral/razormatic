@@ -93,6 +93,7 @@ const P = {
   async sync() {
     if (this.fallback || !this.playing) return;
     const st = await api("GET", "/api/player");
+    if (!this.playing) return;                    // stopped while this was on its way
     this.p0 = st.pos; this.t0 = performance.now(); this.playing = st.playing; if (!st.playing) this.pos = st.pos;
   },
 };
@@ -299,14 +300,30 @@ $("#homeLink").onclick = (e) => { e.preventDefault(); P.stop(true); showHome(); 
 const alertErr = (e) => alert(`Razormatic: ${e.message || e}`);
 
 async function openProject(id) {
-  S.loaded = null; HV.items = null; HV.kept = new Set(); SM.view = null;
-  S.project = await api("GET", `/api/projects/${id}`);
+  const p = await api("GET", `/api/projects/${id}`);
+  if (!S.project || S.project.id !== id) {        // another song: nothing selected in the last one applies
+    STM.sel = null; STM.view = null; STM.hearing = null; STM.tray = []; SE.n = null; SE.list = [];
+    SM.sid = null; SM.data = null; SM.params = {}; if (SM.saveNow) SM.saveNow().catch(() => {});
+    if (S.edit) setEditMode(false);
+    S.clipPeaks = {}; setClipSel([]);
+  }
+  S.range = null; S.ranges = []; S.warpPlan = null; planKey = "";
+  S.loaded = null; HV.items = null; HV.kept = new Set(); HV.hover = null; SM.view = null;
+  if (HV.prev) endPreview(true);
+  S.project = p;
+  if (!p.analysis) {                              // the analysis never finished (closed, or failed): run it again
+    const { job } = await api("POST", `/api/projects/${id}/analyze`);
+    await runJob(job, `Analyzing ${p.name}`);
+    S.project = await api("GET", `/api/projects/${id}`);
+  }
   S.status = S.status || (await api("GET", "/api/status"));
   if (S.project.stage === "ready") return showMain();
   return showGrid();
 }
 
 function setScreen(name) {
+  if (name !== "grid" && WP.playing) stopWarpPreview();       // or it keeps looping under the next tab
+  if (name !== "stems" && STM.hearing) stopHearing();
   if (name !== "samp" && SM.open) { SM.open = false; SPlay.stop(); stopAudition(true); }
   S.screen = name;
   ["home", "grid", "main", "stems", "samp"].forEach((n) => $(`#${n}`).classList.toggle("hidden", n !== name));
@@ -341,8 +358,7 @@ async function showGrid() {
   $("#topInfo").textContent = p.name;
   S.waves.source = await api("GET", `/api/projects/${p.id}/file/wave_source.json`);
   $("#gName").textContent = p.name;
-  const mins = Math.floor(a.duration / 60), secs = Math.round(a.duration % 60);
-  $("#gMeta").textContent = `${mins}:${String(secs).padStart(2, "0")} · beats via ${a.beat_engine}`;
+  $("#gMeta").textContent = `${fmtTime(a.duration)} · beats via ${a.beat_engine}`;
   const kc = a.keys[0] ? Math.round(a.keys[0].confidence * 100) : 0;
   $("#gChecks").innerHTML = [
     ["Read file", "done"], [`Beats (${a.beats.length})`, "done"], ["Downbeats & bar 1", "check →", true],
@@ -367,7 +383,8 @@ function setGrid(patch) {
   Object.assign(S.project.grid, patch);
   fillBpm(); drawGrid(); renderKeys(); renderMode();
   clearTimeout(saveT);
-  saveT = setTimeout(() => api("PATCH", `/api/projects/${S.project.id}/grid`, S.project.grid).catch(alertErr), 250);
+  const { id, grid } = S.project;
+  saveT = setTimeout(() => api("PATCH", `/api/projects/${id}/grid`, grid).catch(alertErr), 250);
 }
 
 function renderKeys() {
@@ -390,7 +407,7 @@ $$("#gStems button").forEach((b) => (b.onclick = () => setGrid({ stems: b.datase
 // ---- warp preview: the speed line on the drift chart, and 8 warped bars to listen to
 let planT = null, planKey = "";
 function fetchWarpPlan() {
-  const g = S.project.grid, key = `${g.warp || "auto"}|${g.bpm}|${g.bar1}`;
+  const g = S.project.grid, key = `${S.project.id}|${g.warp || "auto"}|${g.bpm}|${g.bar1}`;
   if (key === planKey) return;
   clearTimeout(planT);
   planT = setTimeout(async () => {
@@ -604,10 +621,11 @@ $("#gGo").onclick = async () => {
   stopWarpPreview();
   P.stop(true);
   clearTimeout(saveT);
-  await api("PATCH", `/api/projects/${S.project.id}/grid`, S.project.grid);
-  const r = await api("POST", `/api/projects/${S.project.id}/process`, { stems: S.project.grid.stems || "fast" });
-  try { await runJob(r.job, S.project.grid.mode === "fixed" ? "Warping & splitting stems" : "Splitting stems"); }
-  catch (e) { return alertErr(e); }
+  try {
+    await api("PATCH", `/api/projects/${S.project.id}/grid`, S.project.grid);
+    const r = await api("POST", `/api/projects/${S.project.id}/process`, { stems: S.project.grid.stems || "fast" });
+    await runJob(r.job, S.project.grid.mode === "fixed" ? "Warping & splitting stems" : "Splitting stems"); }
+  catch (e) { alertErr(e); }           // even then the song on disk may have changed: load it fresh
   await openProject(S.project.id);
 };
 
@@ -1038,7 +1056,10 @@ function moveLoopTo(t0, t1) {
   const o = S.project.out, len = t1 - t0;
   t0 = Math.max(0, Math.min(o.duration - len, t0)); t1 = t0 + len;
   if (S.range && (S.looping || S.loopAll)) {
-    const dt = t0 - selSpan().t0, sh = (r) => ({ lane: r.lane, t0: r.t0 + dt, t1: r.t1 + dt });
+    const old = selSpan(), dt = t0 - old.t0, same = Math.abs(old.t1 - old.t0 - len) < 1e-6;
+    // moved: everything shifts · resized by an edge: whatever touches that edge follows it
+    const sh = (r) => (same ? { lane: r.lane, t0: r.t0 + dt, t1: r.t1 + dt }
+      : { lane: r.lane, t0: Math.abs(r.t0 - old.t0) < 1e-4 ? t0 : Math.max(t0, r.t0), t1: Math.abs(r.t1 - old.t1) < 1e-4 ? t1 : Math.min(t1, r.t1) });
     setRange(sh(S.range), S.ranges.map(sh));
   }
   else if (S.loopAll) setLoopAll({ t0, t1 });
@@ -1241,7 +1262,8 @@ function tick() {
 requestAnimationFrame(tick);
 
 document.addEventListener("keydown", async (e) => {
-  if (e.target.matches("input[type=number], input[type=text]")) return;
+  if (e.target.matches("input[type=number], input[type=text], .tagin, .sname-in")) return;
+  if (!$("#overlay").classList.contains("hidden")) return;       // a job is running
   if (e.code === "Escape" && SM.open && SM.sel) { SM.sel = null; drawSampleWave(); showSel(); return; }
   if (!$("#exportDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#exportDlg").classList.add("hidden"); return; }
   if (!$("#bankDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#bankDlg").classList.add("hidden"); return; }
@@ -2364,9 +2386,8 @@ async function selectStepLane(n) {
   const lane = stepLane(n); if (!lane) return;
   $$(".lane").forEach((l) => l.classList.toggle("sel", l.dataset.lane === n));
   setDetailBig(true);
-  if (SE.n !== n || !SE.list.length) {
-    try { SE.list = (await api("GET", `/api/projects/${S.project.id}/samples`)).samples; } catch (e) { SE.list = []; }
-  }
+  try { SE.list = (await api("GET", `/api/projects/${S.project.id}/samples`)).samples; } catch (e) { SE.list = []; }
+  if (S.sel !== n) return;                 // another lane was picked while that loaded
   SE.n = n; SE.col = -1;
   $("#dTitle").textContent = `STEPS · ${lane.name.toUpperCase()}`;
   $("#dSub").textContent = "click steps on / off · drag to paint · shift-click sets velocity · drag the lane's ends to change where it plays";
@@ -2442,6 +2463,7 @@ async function selectStepLane(n) {
     const ri = +row.dataset.r, r = lane.rows[ri];
     const rows = () => lane.rows.map((x, i) => (i === ri ? { ...x } : x));
     row.querySelector(".aud").onclick = () => {
+      if (SPlay.engine()) return api("POST", "/api/player/preview", { project: S.project.id, step: [lane.id, ri] }).catch(alertErr);
       SE.audio.src = `/api/projects/${S.project.id}/steps/${lane.id}/rows/${ri}/audio?v=${Date.now()}`;
       SE.audio.play().catch(() => {});
     };
@@ -2588,6 +2610,7 @@ async function grabToSampler(r) {
   await openSampler(res.sample.id);
 }
 async function loadSample(sid) {
+  if (SM.saveNow) await SM.saveNow().catch(alertErr);       // a change still waiting to be saved
   const d = await api("GET", `/api/projects/${S.project.id}/samples/${sid}`);
   if (SM.sid !== sid) SM.view = null;
   if (HV.prev) endPreview(true);
@@ -2839,14 +2862,20 @@ function setP(patch) {
   Object.assign(SM.params, patch);
   renderSampler();
   clearTimeout(SM.saveT);
-  SM.saveT = setTimeout(async () => {
-    const d = await api("PATCH", `/api/projects/${S.project.id}/samples/${SM.sid}`, { params: SM.params });
+  const pid = S.project.id, sid = SM.sid, params = { ...SM.params };     // this sample's, even if you click another one
+  SM.saveNow = async () => {
+    clearTimeout(SM.saveT); SM.saveNow = null;
+    const d = await api("PATCH", `/api/projects/${pid}/samples/${sid}`, { params });
+    if (S.project.id !== pid) return;
+    S.clipPeaks[sid] = { peak: d.rendered_peak, secs: d.rendered_seconds, name: d.sample.name };
+    if (S.clips && S.clips.some((c) => c.sid === sid)) drawMain();
+    if (SM.sid !== sid || !SM.data) return;
     SM.data.rendered_seconds = d.rendered_seconds; SM.data.key_shift = d.key_shift;
-    S.clipPeaks[SM.sid] = { peak: d.rendered_peak, secs: d.rendered_seconds, name: d.sample.name };
-    if (S.clips && S.clips.some((c) => c.sid === SM.sid)) drawMain();
     showLen();
-    SPlay.load(sUrl(`${SM.sid}_preview.wav`)).catch(() => {});
-  }, 220);
+    if (!SM.saveNow) SPlay.load(sUrl(`${sid}_preview.wav`)).catch(() => {});
+  };
+  const go = SM.saveNow;
+  SM.saveT = setTimeout(() => go().catch(alertErr), 220);
 }
 
 // sliders
@@ -2900,7 +2929,7 @@ $("#sPlace").onclick = async () => {
     $("#sKitMsg").textContent = `Placed the selection at ${barPos(at)}`;
     return;
   }
-  clearTimeout(SM.saveT);
+  clearTimeout(SM.saveT); SM.saveNow = null;
   const d = await api("PATCH", `/api/projects/${S.project.id}/samples/${SM.sid}`, { params: SM.params });
   S.clipPeaks[SM.sid] = { peak: d.rendered_peak, secs: d.rendered_seconds, name: d.sample.name };
   const r = S.range, len = d.rendered_seconds;
@@ -3004,23 +3033,24 @@ const PAD_SECTIONS = ["Core drums", "Perc & FX", "Bass & melodic", "Loops & voca
 function padTitle(pd, i) {
   if (!pd) return `Pad ${i + 1} · ${PAD_SECTIONS[i >> 2]} · empty`;
   const how = pd.mode ? `\n${pd.mode} · Quantize ${pd.quantize ? "on" : "off"} · Master Tempo ${pd.master_tempo ? "on" : "off"}${pd.choke ? ` · choke group ${pd.choke}` : ""}` : "";
-  const lib = libOf("pad", String(i)), tags = lib ? lib.tags : pd.tags;
+  const lib = libOf("pad", padRef(pd)), tags = lib ? lib.tags : pd.tags;
   return `Pad ${i + 1} · ${pd.name}${pd.role ? ` (${PAD_ROLE[pd.role] || pd.role})` : ""}${how}${tags && tags.length ? `\ntags: ${tags.join(", ")}` : ""}${lib ? "\n★ in the library" : ""}`;
 }
 function renderPads() {
-  $("#sPadGrid").innerHTML = SM.pads.map((pd, i) => `<div class="pad${pd ? " full" : ""} sec${i >> 2}" data-i="${i}" title="${esc(padTitle(pd, i))}">${i + 1}${pd && pd.role ? `<em>${PAD_ROLE[pd.role] || ""}</em>` : ""}${pd && pd.choke ? `<i title="choke group ${pd.choke}">⊘</i>` : ""}${pd && libOf("pad", String(i)) ? `<b class="padlib">★</b>` : ""}<button class="add" data-add="${i}" title="Put the current sample on pad ${i + 1}">＋</button></div>`).join("");
+  $("#sPadGrid").innerHTML = SM.pads.map((pd, i) => `<div class="pad${pd ? " full" : ""} sec${i >> 2}" data-i="${i}" title="${esc(padTitle(pd, i))}">${i + 1}${pd && pd.role ? `<em>${PAD_ROLE[pd.role] || ""}</em>` : ""}${pd && pd.choke ? `<i title="choke group ${pd.choke}">⊘</i>` : ""}${pd && libOf("pad", padRef(pd)) ? `<b class="padlib">★</b>` : ""}<button class="add" data-add="${i}" title="Put the current sample on pad ${i + 1}">＋</button></div>`).join("");
   $$(".pad").forEach((el) => (el.onclick = (e) => {
     const i = +el.dataset.i;
     if (e.target.dataset.add !== undefined) return;
     if (e.altKey && SM.pads[i]) return api("PUT", `/api/projects/${S.project.id}/pads/${i}`, { sid: null }).then((r) => { SM.pads = r.pads; renderPads(); drawSampleWave(); });
     if (!SM.pads[i]) return;
     el.classList.add("hit"); setTimeout(() => el.classList.remove("hit"), 140);
-    new Audio(`/api/projects/${S.project.id}/pads/${i}/audio?v=${Date.now()}`).play().catch(() => {});
+    if (SPlay.engine()) { SPlay.stop(); api("POST", "/api/player/preview", { project: S.project.id, pad: i }).catch(alertErr); }   // your chosen output
+    else new Audio(`/api/projects/${S.project.id}/pads/${i}/audio?v=${Date.now()}`).play().catch(() => {});
   }));
   $$(".pad .add").forEach((b) => (b.onclick = async (e) => {
     e.stopPropagation();
     if (!SM.data) return;
-    clearTimeout(SM.saveT);
+    clearTimeout(SM.saveT); SM.saveNow = null;
     await api("PATCH", `/api/projects/${S.project.id}/samples/${SM.sid}`, { params: SM.params });
     const r = await api("PUT", `/api/projects/${S.project.id}/pads/${b.dataset.add}`, { sid: SM.sid });
     SM.pads = r.pads; renderPads(); drawSampleWave();
@@ -3197,7 +3227,7 @@ function drawCtx() {
   const { ctx, w, h } = fit(layer(wrap, "o"));
   const x = (t) => (t / T) * w;
   // sections along the top
-  (S.sections || []).forEach((sc) => { ctx.fillStyle = "rgba(255,255,255,.18)"; ctx.fillRect(x(sc.t0), 0, 1, h); });
+  secBlocks().forEach((bl) => { ctx.fillStyle = "rgba(255,255,255,.18)"; ctx.fillRect(x(bl.a), 0, 1, h); });
   // harvest finds as ticks along the bottom
   for (const it of hvShown()) {
     ctx.fillStyle = HV_COL[it.kind]; ctx.fillRect(x(it.t0), h - 7, Math.max(2, x(it.t1) - x(it.t0)), 5);
@@ -3578,6 +3608,8 @@ const LIB = { byKey: {}, project: null, labeler: true };
 const libKey = (kind, ref) => `${kind}:${ref}`;
 const libOf = (kind, ref) => LIB.byKey[libKey(kind, ref)];
 function libTags(kind, ref, fallback) { const it = libOf(kind, ref); return it ? it.tags : fallback || []; }
+const padMs = (v) => Math.floor((v || 0) * 1000 + 0.5);
+const padRef = (p) => `${p.sid}-${padMs(p.params.start)}-${padMs(p.params.end)}`;       // the same as pad_ref in project.py
 const libStar = (kind, ref) => (libOf(kind, ref) ? `<span class="libstar" title="In the library">★</span>` : "");
 const tagMini = (tags) => (tags && tags.length ? `<span class="tagmini">${tags.slice(0, 3).map(esc).join(" · ")}</span>` : "");
 async function loadLib(force) {
@@ -3762,6 +3794,7 @@ $("#hPrevClose").onclick = () => endPreview();
 async function refreshOutput(fresh) {
   try {
     const r = await api("GET", `/api/player/output${fresh ? "?fresh=true" : ""}`);
+    if (S.status && S.status.player) S.status.player.available = r.available;     // the next song loaded plays there
     $("#outName").textContent = r.available ? (r.current || "default") : "browser";
     $("#outBtn").classList.toggle("warn", !r.available);
     if (r.choice && !r.connected) $("#outName").textContent = `${r.current || "Mac output"} (${r.choice} unplugged)`;
@@ -3823,5 +3856,8 @@ $("#sGenKit").onclick = async () => {
     await keepBest();
   } catch (e) { alertErr(e); }
 };
+
+// anything that failed without its own message
+window.addEventListener("unhandledrejection", (e) => { console.error(e.reason); if (e.reason && e.reason.message) flash(`Didn't work: ${e.reason.message}`); });
 
 showHome().catch(alertErr);

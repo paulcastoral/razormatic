@@ -34,16 +34,40 @@ PROJECTS = HOME / "projects"
 
 
 _RENDER_CACHE: dict = {}
-_SRC_CACHE: dict = {}   # lane audio from disk, kept in memory so edits are quick
+_SRC_CACHE: dict = {}   # lane audio from disk, kept in memory so edits are quick (oldest first)
+_SRC_LOCK = threading.Lock()
+SRC_CACHE_BYTES = 2_500_000_000      # room for a long song split into a dozen instruments
 
 
 def _load_cached(path: Path) -> np.ndarray:
     key = (str(path), path.stat().st_mtime)
-    if key not in _SRC_CACHE:
-        if len(_SRC_CACHE) > 12:
-            _SRC_CACHE.clear()
-        _SRC_CACHE[key] = audio.load(path)
-    return _SRC_CACHE[key]
+    with _SRC_LOCK:
+        x = _SRC_CACHE.pop(key, None)
+        if x is not None:
+            _SRC_CACHE[key] = x                      # used just now: last to go
+            return x
+    x = audio.load(path)
+    with _SRC_LOCK:
+        for k in [k for k in _SRC_CACHE if k[0] == key[0]]:      # an older version of this file
+            del _SRC_CACHE[k]
+        while _SRC_CACHE and sum(v.nbytes for v in _SRC_CACHE.values()) + x.nbytes > SRC_CACHE_BYTES:
+            del _SRC_CACHE[next(iter(_SRC_CACHE))]
+        _SRC_CACHE[key] = x
+    return x
+
+
+# The open projects. Every request and job works on the same Project, so a long job (a split, tagging)
+# that saves at the end can't write over what you did while it ran.
+_OPEN: dict[str, "Project"] = {}
+_OPEN_LOCK = threading.RLock()
+
+
+def pad_ref(pad: dict) -> str:
+    """A pad's sound, whichever pad it's on: its sample and slice. The library files pads under this,
+    so putting something else on pad 3 doesn't replace what pad 3 added before. (padRef in app.js)"""
+    pr = pad.get("params") or {}
+    ms = lambda v: int(float(v or 0) * 1000 + 0.5)
+    return f"{pad['sid']}-{ms(pr.get('start'))}-{ms(pr.get('end'))}"
 
 
 def slug(name: str) -> str:
@@ -85,6 +109,7 @@ class LibraryMixin:
             pad = self.pads()[i] if 0 <= i < 16 else None
             if not pad:
                 raise KeyError(f"Pad {i + 1} is empty")
+            ref = pad_ref(pad)
             sm = self.samples()[pad["sid"]]
             x, name, lane = self.rendered_sample(pad["sid"], pad["params"]), pad["name"], sm.get("lane")
             if lane == "import":
@@ -116,7 +141,8 @@ class LibraryMixin:
         srcs = []
         for r in refs:
             src = self._lib_source(r["kind"], str(r["ref"]))
-            srcs.append((r["kind"], str(r["ref"]), src))
+            ref = pad_ref(self.pads()[int(r["ref"])]) if r["kind"] == "pad" else str(r["ref"])
+            srcs.append((r["kind"], ref, src))
         if labeler.available():
             labels = labeler.label([s["file"] for _, _, s in srcs], lambda p, m: progress(0.05 + 0.85 * p, m),
                                    stems=[sorter.stem_type(s["lane"]) for _, _, s in srcs])
@@ -151,8 +177,10 @@ class LibraryMixin:
         """Tags shown in the app live with the sample / pad / stem too."""
         if kind == "sample" and ref in self.samples():
             self.samples()[ref]["tags"] = tags
-        elif kind == "pad" and self.pads()[int(ref)]:
-            self.pads()[int(ref)]["tags"] = tags
+        elif kind == "pad":
+            for pad in self.pads():
+                if pad and pad_ref(pad) == ref:
+                    pad["tags"] = tags
         elif kind == "stem":
             self.meta.setdefault("stem_tags", {})[ref] = tags
 
@@ -214,7 +242,7 @@ class SamplerMixin:
         o = self.meta["out"]
         per = 60 / o["bpm"]
         bar = lambda t: (t - o["bar1"]) / (4 * per) + 1
-        who = " + ".join("Full track" if ln == "mix" else ln.capitalize() for ln in lanes)
+        who = " + ".join(self.lane_label(ln) for ln in lanes)
         label = f"{who} · bars {bar(t0):.2f}–{bar(t1):.2f}"
         audio.save(self.path("samples", f"{sid}.wav"), raw)
         pitch = smp.detect_pitch(raw)
@@ -231,15 +259,32 @@ class SamplerMixin:
     def extract(self, sid: str, a: float, b: float) -> dict:
         """A new sample from part of an existing one (a, b in seconds inside the grab).
 
-        It's grabbed fresh from the same lane, so it's full quality, and it keeps the
-        original's sound settings (pitch, mode, tone, envelope) but not its trim.
+        It's cut from the sample's own untouched audio (not the lane, which may have been edited,
+        split or warped again since), and it keeps the original's sound settings (pitch, mode,
+        tone, envelope) but not its trim.
         """
         src = self.samples()[sid]
         a, b = sorted((max(0.0, float(a)), min(float(b), src["duration"])))
-        new = self.grab(src.get("lanes") or src["lane"], src["t0"] + a, src["t0"] + b)
-        new["params"] = {k: v for k, v in src["params"].items() if k not in ("start", "end")}
-        new["name"] = f"{src['name']} cut"
-        new["from"] = sid
+        raw = self.sample_raw(sid)[int(a * audio.SR): int(b * audio.SR)]
+        if len(raw) < 0.01 * audio.SR:
+            raise ValueError("Selection is too short")
+        nid = uuid.uuid4().hex[:8]
+        audio.save(self.path("samples", f"{nid}.wav"), raw)
+        new = {**copy.deepcopy(src), "id": nid, "from": sid, "name": f"{src['name']} cut",
+               "t0": round(src["t0"] + a, 6), "t1": round(src["t0"] + b, 6), "duration": round(len(raw) / audio.SR, 4),
+               "pitch": smp.detect_pitch(raw), "created": time.time(),
+               "params": {k: v for k, v in src["params"].items() if k not in ("start", "end")}}
+        new.pop("tags", None)
+        o = self.meta["out"]
+        if src["lane"] == "import":
+            new["label"] = f"Cut from {src['name']}"
+            if new.get("loop"):
+                new["loop"] = {**new["loop"], "beats": None}       # same tempo, no longer the whole loop
+        else:
+            bar = lambda t: (t - o["bar1"]) / (240 / o["bpm"]) + 1
+            who = " + ".join(self.lane_label(ln) for ln in src.get("lanes") or [src["lane"]])
+            new["label"] = f"{who} · bars {bar(new['t0']):.2f}–{bar(new['t1']):.2f}"
+        self.samples()[nid] = new
         self.save()
         return new
 
@@ -318,17 +363,19 @@ class SamplerMixin:
         raw = self.sample_raw(sid)
         a = p["start"] or 0.0
         b = p["end"] or len(raw) / audio.SR
+        most = 17 if mode == "grid" else 16      # one extra, so slice 16 knows where it ends
         seg = raw[int(a * audio.SR): int(b * audio.SR)]
         o = self.meta["out"]
         if s.get("lane") == "import":           # an imported loop has its own grid, starting at 0
             bpm = (s.get("loop") or {}).get("bpm") or o["bpm"]
-            pts = smp.slice_points(seg, mode, bpm, int(division), grid_offset=-a)
+            pts = smp.slice_points(seg, mode, bpm, int(division), most, grid_offset=-a)
         else:
             # where the song grid falls inside this segment, so grid slices land on beats
             seg_start = s["t0"] + a
             offset = (o["bar1"] - seg_start)
-            pts = smp.slice_points(seg, mode, o["bpm"], int(division), grid_offset=offset)
-        ends = pts[1:] + [b - a]
+            pts = smp.slice_points(seg, mode, o["bpm"], int(division), most, grid_offset=offset)
+        ends = (pts[1:] + [b - a])[:16]
+        pts = pts[:16]
         pads = self.pads()
         for i in range(16):
             pads[i] = None
@@ -489,6 +536,12 @@ class SamplerMixin:
 
     def clip_batch(self, delete: list | None = None, move: list | None = None, add: list | None = None) -> list:
         """Several clip changes at once (box-selected clips): delete ids, move [{id, at}], add clips."""
+        lanes = {"samples"} | {f"copy:{ln['id']}" for ln in self.copy_lanes()}
+        for a in add or []:                       # check first, so a bad request changes nothing
+            if a["sid"] not in self.samples():
+                raise KeyError(a["sid"])
+            if a.get("lane", "samples") not in lanes:
+                raise KeyError(a["lane"])
         gone = set(delete or [])
         self.meta["clips"] = [c for c in self.clips() if c["id"] not in gone]
         for m in move or []:
@@ -505,11 +558,13 @@ class SamplerMixin:
         """Rendered sample (or a pad's slice of it, given its params), cached until the settings change."""
         params = params if params is not None else self.samples()[sid]["params"]
         key = (self.id, sid, json.dumps(params, sort_keys=True))
-        if key not in _RENDER_CACHE:
+        x = _RENDER_CACHE.get(key)
+        if x is None:
+            x = smp.render(self.sample_raw(sid), params)
             if len(_RENDER_CACHE) > 64:
                 _RENDER_CACHE.clear()
-            _RENDER_CACHE[key] = smp.render(self.sample_raw(sid), params)
-        return _RENDER_CACHE[key]
+            _RENDER_CACHE[key] = x
+        return x
 
     # ------------------------------------------------------------ copy lanes
     def copy_lanes(self) -> list:
@@ -797,6 +852,7 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin):
     def __init__(self, folder: Path):
         self.dir = Path(folder)
         self.meta_path = self.dir / "project.json"
+        self._stamp = self.meta_path.stat().st_mtime_ns if self.meta_path.exists() else None
         self.meta = json.loads(self.meta_path.read_text()) if self.meta_path.exists() else {}
 
     # ---------------------------------------------------------------- basics
@@ -807,9 +863,19 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin):
     def save(self) -> None:
         self.meta["updated"] = time.time()
         # write a temp file and swap it in, so a request reading at the same moment never sees half a file
-        tmp = self.meta_path.with_name(f".{self.meta_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        tmp.write_text(json.dumps(self.meta, indent=1))
-        os.replace(tmp, self.meta_path)
+        with _OPEN_LOCK:
+            for left in range(20, -1, -1):
+                try:
+                    text = json.dumps(self.meta, indent=1)
+                    break
+                except RuntimeError:             # another request added something mid-write: again
+                    if not left:
+                        raise
+                    time.sleep(0.005)
+            tmp = self.meta_path.with_name(f".{self.meta_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp.write_text(text)
+            os.replace(tmp, self.meta_path)
+            self._stamp = self.meta_path.stat().st_mtime_ns
 
     def path(self, *parts) -> Path:
         return self.dir.joinpath(*parts)
@@ -824,6 +890,8 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin):
         p = cls(folder)
         p.meta = {"id": pid, "name": Path(original_name).stem, "source": dest.name, "created": time.time(), "stage": "new"}
         p.save()
+        with _OPEN_LOCK:
+            _OPEN[str(folder)] = p
         return p
 
     @classmethod
@@ -831,7 +899,11 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin):
         folder = PROJECTS / pid
         if not (folder / "project.json").exists() or "/" in pid or ".." in pid:
             raise KeyError(pid)
-        return cls(folder)
+        with _OPEN_LOCK:
+            p = _OPEN.get(str(folder))
+            if p is None or p._stamp != p.meta_path.stat().st_mtime_ns:     # new, or changed from outside
+                p = _OPEN[str(folder)] = cls(folder)
+            return p
 
     @classmethod
     def all(cls) -> list[dict]:
@@ -840,7 +912,11 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin):
         out = []
         for d in PROJECTS.iterdir():
             if (d / "project.json").exists():
-                m = json.loads((d / "project.json").read_text())
+                try:
+                    m = json.loads((d / "project.json").read_text())
+                except (OSError, ValueError) as e:       # one damaged file shouldn't hide the others
+                    log.warning("can't read %s: %s", d / "project.json", e)
+                    continue
                 out.append({k: m.get(k) for k in ("id", "name", "stage", "updated")})
         return sorted(out, key=lambda m: m.get("updated") or 0, reverse=True)
 
@@ -893,6 +969,7 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin):
         for k in ("history", "redo", "clipboard"):   # a new warp starts a fresh arrangement
             self.meta.pop(k, None)
         (self.path("wave_mix.json")).write_text(json.dumps(audio.rgb_waveform(warped)))
+        self.meta["stage"] = "analyzed"              # until the split is done too
         self.save()
         progress(0.2, "Warped")
         quality = do_stems if isinstance(do_stems, str) else "fast"
@@ -980,19 +1057,21 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin):
         lanes = self.lane_files() if out.get("stems") else {}
         lanes = {k: v for k, v in lanes.items() if k != "mix"}
         if structure.available() and lanes and not quick:     # quick: Razormatic's own, in a second
+            work = self.path("structure")
             try:
-                work = self.path("structure")
                 four = structure.four_stems(lanes, self.path("warped.wav"), work / "stems")
                 segs = structure.analyze(four, work, progress)
                 out["sections"] = structure.to_sections(segs, out["duration"], out["bpm"], out["bar1"])
                 out["sections_by"] = "all-in-one"
                 out["sections_raw"] = segs
-                shutil.rmtree(work, ignore_errors=True)
+                out.pop("sections_note", None)
                 self.save()
                 return out["sections"]
             except Exception as e:                 # never lose the song over it: fall back
                 log.warning("all-in-one: %s; using Razormatic's own section detection", e)
                 out["sections_note"] = f"all-in-one didn't work ({str(e)[:160]}), so these are Razormatic's own guesses"
+            finally:
+                shutil.rmtree(work, ignore_errors=True)      # hundreds of MB of stems
         y = _load_cached(self.path("warped.wav"))
         stems = {}
         for k in ("drums", "bass", "vocals"):
@@ -1086,6 +1165,9 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin):
             keep.append(name)
         if not keep:
             raise RuntimeError("The split came out empty")
+        out = self.meta["out"]
+        if lane not in out["stems"]:
+            raise RuntimeError("The song was warped or split again meanwhile, so this split was dropped")
         i = out["stems"].index(lane)
         out["stems"] = out["stems"][:i] + keep + out["stems"][i + 1:]
         out.setdefault("split", {})[lane] = keep

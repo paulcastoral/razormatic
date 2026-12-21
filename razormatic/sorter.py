@@ -108,6 +108,14 @@ def link(src: Path, dst: Path) -> Path:
     return out
 
 
+def _same(src: Path, link: Path) -> bool:
+    """Is this link still this file? (On another drive it's a copy: same size and time, then.)"""
+    if link.samefile(src):
+        return True
+    a, b = src.stat(), link.stat()
+    return a.st_dev != b.st_dev and a.st_size == b.st_size and abs(a.st_mtime - b.st_mtime) < 2
+
+
 def unlink(path: str | None) -> None:
     """Remove a library link and any folders it leaves empty (never the project's own file)."""
     if not path:
@@ -129,6 +137,9 @@ def route(item: dict) -> str:
     src = Path(item["file_path"])
     dst = target(item)
     old = item.get("lib_path")
+    if old and Path(old).exists() and not _same(src, Path(old)):
+        unlink(old)                 # the audio was made again (a new split): link the new one
+        old = None
     if old and Path(old) == dst and dst.exists():
         return old
     new = link(src, dst)

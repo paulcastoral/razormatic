@@ -75,6 +75,7 @@ class Player:
 
     def __init__(self):
         self.lock = threading.Lock()
+        self.dev_lock = threading.RLock()   # one (re)open at a time: the watcher and the menu both do it
         self.lanes: dict[str, np.ndarray] = {}
         self.state: dict[str, dict] = {}
         self.pos = 0
@@ -109,6 +110,10 @@ class Player:
     # ------------------------------------------------------------ the output device
     def _open(self, refresh: bool = False) -> bool:
         """(Re)open the output stream on the chosen device, or the Mac's current output."""
+        with self.dev_lock:
+            return self._reopen(refresh)
+
+    def _reopen(self, refresh: bool) -> bool:
         try:
             import sounddevice as sd
         except Exception as e:
@@ -233,6 +238,7 @@ class Player:
         with self.lock:
             if data is None:
                 self.lanes.pop(name, None)
+                self.state.pop(name, None)       # a soloed lane that's gone mustn't mute the rest
             else:
                 self.lanes[name] = data
                 self.state.setdefault(name, {})
@@ -250,8 +256,8 @@ class Player:
                 self.playing = bool(kw["playing"]) and self.length > 0
             if "loop" in kw:
                 lp = kw["loop"]
-                if lp and float(lp[1]) - float(lp[0]) > 0.01:
-                    new = (int(float(lp[0]) * self.sr), int(min(float(lp[1]) * self.sr, self.length)))
+                new = (int(float(lp[0]) * self.sr), int(min(float(lp[1]) * self.sr, self.length))) if lp else (0, 0)
+                if new[1] - new[0] > 0.01 * self.sr:       # (one past the end of the song is no loop)
                     old = self.loop
                     # keep looping when the loop is shortened or moved: if the playhead was
                     # inside the old loop (or is past the new end), fold it into the new one
@@ -311,7 +317,7 @@ class Player:
     def _mix(self, out: np.ndarray, a: int, b: int) -> None:
         """Mix source samples [a, b) into `out` (len b - a)."""
         n = b - a
-        solo = [k for k, v in self.state.items() if v.get("solo")]
+        solo = [k for k, v in self.state.items() if v.get("solo") and k in self.lanes]
         audition = getattr(self, "audition", None)
         for name, d in self.lanes.items():
             st = self.state.get(name, {})

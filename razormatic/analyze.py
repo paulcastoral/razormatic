@@ -204,6 +204,8 @@ def analyze(path: str, data: np.ndarray, sr: int = SR, progress=lambda p, m: Non
     progress(0.05, "Tracking beats")
     beats, downbeats, engine = track_beats(path, data, sr)
     beats = np.sort(beats)
+    if len(beats) < 4:
+        raise ValueError("Couldn't find a beat in this file (is it silent, very short, or without drums?)")
     progress(0.45, "Snapping beats to the transients")
     beats = refine_beats(beats, data, sr)
     downbeats = np.array([min(beats, key=lambda b: abs(b - d)) for d in downbeats]) if len(downbeats) else downbeats

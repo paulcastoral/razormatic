@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import sys
 import threading
 import webbrowser
 from pathlib import Path
@@ -18,7 +19,18 @@ from pathlib import Path
 def _cmd_app(args):
     import uvicorn
 
+    running = _is_razormatic(args.port)
+    if not running:
+        port = _free_port(args.port)
+        if port != args.port:
+            print(f"Another program has port {args.port}, so using {port}")
+            args.port = port
     url = f"http://127.0.0.1:{args.port}"
+    if running:                             # already open: another view of it, not a second copy
+        print(f"Razormatic is already running at {url}, so this opens that one (quit it first to load an update)")
+        if not args.no_browser:
+            webbrowser.open(url)
+        return
     if args.no_browser or args.browser or not _have_window():
         print(f"Razormatic is running at {url}  (Ctrl-C to quit)")
         if not args.no_browser:
@@ -26,6 +38,25 @@ def _cmd_app(args):
         uvicorn.run("razormatic.server:app", host="127.0.0.1", port=args.port, log_level="warning")
         return
     _run_window(url, args.port)
+
+
+def _is_razormatic(port: int) -> bool:
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=3) as r:
+            return "rubberband" in json.load(r)
+    except Exception:
+        return False
+
+
+def _free_port(port: int) -> int:
+    """This port, or the next free one: otherwise the window would open on whatever already has it."""
+    import socket
+    for p in range(port, port + 20):
+        with socket.socket() as s:
+            if s.connect_ex(("127.0.0.1", p)) != 0:
+                return p
+    return port
 
 
 def _have_window() -> bool:
@@ -134,9 +165,10 @@ def main(argv=None):
     d.add_argument("file")
     d.add_argument("--out")
     d.set_defaults(fn=_cmd_stems)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv or argv[0].startswith("-") and argv[0] not in ("-h", "--help"):
+        argv = ["app"] + argv              # `razormatic --browser` is `razormatic app --browser`
     args = ap.parse_args(argv)
-    if not args.cmd:
-        args = ap.parse_args(["app"] + (argv or []))
     args.fn(args)
 
 

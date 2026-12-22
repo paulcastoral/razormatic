@@ -3,13 +3,44 @@
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 
-const api = async (method, url, body) => {
+// play / stop requests go one after another: a stop that overtook its play would leave sound running
+const Q = { last: Promise.resolve(), run(fn) { const r = this.last.then(fn); this.last = r.catch(() => {}); return r; } };
+const isSound = (url) => /\/(player|player\/preview|audition|warp-preview)$/.test(url);
+const api = (method, url, body) => (method === "POST" && isSound(url) ? Q.run(() => send(method, url, body)) : send(method, url, body));
+const send = async (method, url, body) => {
   const opt = { method, headers: {} };
   if (body instanceof FormData) opt.body = body;
   else if (body !== undefined) { opt.body = JSON.stringify(body); opt.headers["Content-Type"] = "application/json"; }
   const r = await fetch(url, opt);
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
   return r.json();
+};
+
+// One thing sounds at a time. Whatever starts calls Sound.only("its name"), which stops the rest;
+// the space bar calls Sound.stop(), which stops everything, wherever it was started.
+const Sound = {
+  shot: null,                                 // a pad, tray sample or step row: { until, audio? }
+  shotOn() { const x = this.shot; return !!x && (x.audio ? !x.audio.paused && !x.audio.ended : performance.now() < x.until); },
+  on() { return P.playing || SPlay.playing || !!AU.it || WP.playing || this.shotOn(); },
+  only(who) {
+    if (who !== "song" && P.playing) { if (STM.hearing) stopHearing(); else P.stop(); if (S.screen === "grid") P.click(false); updatePlayButtons(); }
+    if (who !== "sample" && SPlay.playing) SPlay.stop();
+    if (who !== "audition" && AU.it) stopAudition();
+    if (who !== "warp" && WP.playing) stopWarpPreview();
+    if (this.shotOn()) { if (this.shot.audio) this.shot.audio.pause(); else api("POST", "/api/player/preview", { stop: true }).catch(() => {}); }
+    this.shot = null;
+  },
+  stop() { this.only(null); },
+  // play something once: what the engine should play, or a URL when the browser plays
+  async once(body, url) {
+    this.only("shot");
+    const me = (this.shot = { until: Infinity });
+    if (!SPlay.engine()) { me.audio = new Audio(url); return me.audio.play().catch(() => {}); }
+    try {
+      const st = await api("POST", "/api/player/preview", { project: S.project.id, loop: false, ...body });
+      me.until = performance.now() + (st.preview ? st.preview.len * 1000 : 0);
+    } catch (e) { me.until = 0; throw e; }
+  },
 };
 
 const S = { project: null, status: null, waves: {}, screen: "home", lanes: {}, sel: null,
@@ -71,8 +102,11 @@ const P = {
     if (!this.fallback) api("POST", "/api/player", { loop: this.loopR, audition: r ? lane || null : null }).then((st) => { if (this.playing) { this.p0 = st.pos; this.t0 = performance.now(); } }).catch(() => {});
   },
   async play() {
+    Sound.only("song");
     if (this.fallback) { $("#fallbackAudio").currentTime = this.pos; await $("#fallbackAudio").play(); this.playing = true; return; }
-    const st = await api("POST", "/api/player", { pos: this.pos, playing: true });
+    this.playing = true; this.p0 = this.pos; this.t0 = performance.now();      // from now: a quick second press stops it
+    const st = await api("POST", "/api/player", { pos: this.pos, playing: true }).catch((e) => { this.playing = false; throw e; });
+    if (!this.playing) return;
     this.playing = st.playing; this.p0 = st.pos; this.t0 = performance.now();
   },
   stop(silent) {
@@ -429,6 +463,7 @@ function fetchWarpPlan() {
 const WP = { playing: false, audio: null, at: 0 };
 async function startWarpPreview() {
   const g = S.project.grid;
+  Sound.only("warp");
   if (!WP.playing) { WP.at = P.now(); P.stop(true); updatePlayButtons(); }
   const body = { style: g.warp || "auto", bpm: g.bpm, bar1: g.bar1, at: WP.at, bars: 8 };
   WP.playing = true; $("#gWarpPrev").textContent = "■ Stop preview";
@@ -1272,9 +1307,12 @@ function tick() {
 requestAnimationFrame(tick);
 
 document.addEventListener("keydown", async (e) => {
+  if (e.code === "Space" && !e.repeat && Sound.on() && !e.target.matches("input[type=text], input:not([type])")) {
+    e.preventDefault(); Sound.stop(); return;                 // whatever is playing, on any tab
+  }
   if (e.target.matches("input[type=number], input[type=text], .tagin, .sname-in")) return;
   if (!$("#overlay").classList.contains("hidden")) return;       // a job is running
-  if (e.code === "Escape" && SM.open && SM.sel) { SM.sel = null; drawSampleWave(); showSel(); return; }
+  if (e.code === "Escape" && SM.open && SM.sel) { SM.sel = null; drawSampleWave(); showSel(); SPlay.selChanged(); return; }
   if (!$("#exportDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#exportDlg").classList.add("hidden"); return; }
   if (!$("#bankDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#bankDlg").classList.add("hidden"); return; }
   if (!$("#libDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#libDlg").classList.add("hidden"); return; }
@@ -2391,7 +2429,7 @@ async function addStepRows(lane, items) {   // items: sample ids, or rows (from 
   await saveStepLane(lane, { rows }, true);
   if (S.sel === `steps:${lane.id}`) selectStepLane(S.sel);
 }
-const SE = { n: null, cells: [], col: -1, list: [], audio: new Audio() };
+const SE = { n: null, cells: [], col: -1, list: [] };
 async function selectStepLane(n) {
   const lane = stepLane(n); if (!lane) return;
   $$(".lane").forEach((l) => l.classList.toggle("sel", l.dataset.lane === n));
@@ -2473,9 +2511,7 @@ async function selectStepLane(n) {
     const ri = +row.dataset.r, r = lane.rows[ri];
     const rows = () => lane.rows.map((x, i) => (i === ri ? { ...x } : x));
     row.querySelector(".aud").onclick = () => {
-      if (SPlay.engine()) return api("POST", "/api/player/preview", { project: S.project.id, step: [lane.id, ri] }).catch(alertErr);
-      SE.audio.src = `/api/projects/${S.project.id}/steps/${lane.id}/rows/${ri}/audio?v=${Date.now()}`;
-      SE.audio.play().catch(() => {});
+      Sound.once({ step: [lane.id, ri] }, `/api/projects/${S.project.id}/steps/${lane.id}/rows/${ri}/audio?v=${Date.now()}`).catch(alertErr);
     };
     row.querySelector(".ssid").onchange = (e) => { if (!e.target.value) return; r.sid = e.target.value; delete r.params; delete r.name; save({ rows: rows() }); };
     row.querySelector(".rmute").onclick = (e) => { r.mute = !r.mute; e.target.classList.toggle("on", r.mute); row.classList.toggle("muted", r.mute); save({ rows: rows() }); };
@@ -2538,11 +2574,18 @@ const SDEF = { start: 0, end: null, fade_in: 0.002, fade_out: 0.005, pitch: 0, m
 // without one (browser playback) it falls back to Web Audio.
 const SPlay = {
   ctx: null, buf: null, src: null, t0: 0, loop: false, playing: false, dur: 0,
+  region: null,                    // the highlighted part it's looping, { a, b } in sample seconds (null: the whole sample)
+  // highlighted a part: loop just that. Cleared it while it played: back to the whole sample (or stop, if that doesn't loop)
+  selChanged() {
+    if (SM.sel) this.play();
+    else if (this.playing && this.region) { if (this.loop) this.play(); else this.stop(); }
+  },
+  body(more) { return { project: S.project.id, sid: SM.sid, loop: this.loop || !!this.region, ...(this.region ? { sel: [this.region.a, this.region.b] } : {}), ...more }; },
   engine() { return !P.fallback; },
   stopSong() { if (P.playing) { P.stop(); updatePlayButtons(); } },
   async load(url) {
     if (this.engine()) {                             // the engine renders it itself
-      if (this.playing) { if (this.loop) this.carry(); else this.play(); }
+      if (this.playing) { if (this.loop || this.region) this.carry(); else this.play(); }
       return;
     }
     this.ctx = this.ctx || new (window.AudioContext || window.webkitAudioContext)();
@@ -2552,28 +2595,39 @@ const SPlay = {
   },
   play() {
     if (!SM.sid) return;
-    this.stopSong();
+    Sound.only("sample");
+    this.region = SM.sel ? { ...SM.sel } : null;
     if (this.engine()) {
       this.playing = true; this.t0 = performance.now() / 1000;
       $("#sPlay").textContent = "■ Stop";
-      api("POST", "/api/player/preview", { project: S.project.id, sid: SM.sid, loop: this.loop })
+      api("POST", "/api/player/preview", this.body())
         .then((st) => { if (st.preview) { this.dur = st.preview.len; this.t0 = performance.now() / 1000; } })
         .catch((e) => { this.stop(); alertErr(e); });
       return;
     }
     if (!this.buf) return;
+    const region = this.region;
     this.stop(true);
+    this.region = region;
     this.ctx.resume();
     const src = this.ctx.createBufferSource();
-    src.buffer = this.buf; src.loop = this.loop; src.connect(this.ctx.destination);
+    src.buffer = this.buf; src.loop = this.loop || !!region; src.connect(this.ctx.destination);
+    let from = 0;
+    this.dur = this.buf.duration;
+    if (region) {                              // where the highlighted part is in the rendered sample
+      const p = sp(), s0 = p.start || 0, len = (p.end || sDur()) - s0, f = (t) => Math.max(0, Math.min(1, (t - s0) / len));
+      let x = f(region.a), y = f(region.b);
+      if (p.reverse) [x, y] = [1 - y, 1 - x];
+      if (y - x > 1e-4) { src.loopStart = from = x * this.buf.duration; src.loopEnd = y * this.buf.duration; this.dur = src.loopEnd - from; }
+    }
     src.onended = () => { if (this.src === src) { this.playing = false; this.src = null; $("#sPlay").textContent = "▶ Preview"; } };
-    src.start(); this.src = src; this.t0 = this.ctx.currentTime; this.playing = true;
+    src.start(0, from); this.src = src; this.t0 = this.ctx.currentTime; this.playing = true;
     $("#sPlay").textContent = "■ Stop";
   },
   // the loop that's sounding becomes this sample, without a gap or a jump
   async carry() {
     this.playing = true; $("#sPlay").textContent = "■ Stop";
-    const st = await api("POST", "/api/player/preview", { project: S.project.id, sid: SM.sid, loop: this.loop, carry: true }).catch(() => null);
+    const st = await api("POST", "/api/player/preview", this.body({ carry: true })).catch(() => null);
     if (!this.playing) return;
     if (!st || !st.preview) { this.playing = false; $("#sPlay").textContent = "▶ Preview"; return; }
     this.dur = st.preview.len; this.t0 = performance.now() / 1000 - st.preview.pos;
@@ -2581,11 +2635,12 @@ const SPlay = {
   stop(quiet) {
     if (this.engine()) { if (this.playing) api("POST", "/api/player/preview", { stop: true }).catch(() => {}); }
     else if (this.src) { const s = this.src; this.src = null; try { s.stop(); } catch (e) {} }
-    this.playing = false;
+    this.playing = false; this.region = null;
     if (!quiet) $("#sPlay").textContent = "▶ Preview";
   },
   setLoop(on) {
     this.loop = on;
+    if (this.region) return;                   // a highlighted part loops either way
     if (this.engine()) { if (this.playing) api("POST", "/api/player/preview", { loop: on }).catch(() => {}); }
     else if (this.src) this.src.loop = on;
   },
@@ -2594,12 +2649,12 @@ const SPlay = {
     if (this.engine()) {
       if (!this.dur) return 0;
       const t = performance.now() / 1000 - this.t0;
-      if (!this.loop && t >= this.dur) { this.playing = false; $("#sPlay").textContent = "▶ Preview"; return null; }
-      return this.loop ? (t % this.dur) / this.dur : t / this.dur;
+      if (!this.loop && !this.region && t >= this.dur) { this.playing = false; $("#sPlay").textContent = "▶ Preview"; return null; }
+      return this.loop || this.region ? (t % this.dur) / this.dur : t / this.dur;
     }
     if (!this.buf) return null;
-    const t = this.ctx.currentTime - this.t0, d = this.buf.duration;
-    return this.loop ? (t % d) / d : Math.min(1, t / d);
+    const t = this.ctx.currentTime - this.t0, d = this.dur || this.buf.duration;
+    return this.loop || this.region ? (t % d) / d : Math.min(1, t / d);
   },
 };
 
@@ -2639,6 +2694,7 @@ async function loadSample(sid, from) {            // from: the harvest find it w
   if (live) { AU.it = null; $("#sHead").style.display = "none"; }
   if (HV.prev) endPreview(true);
   SM.sid = sid; SM.data = d; SM.params = Object.assign({}, d.sample.params); SM.sel = null;
+  SM.ctxPick = null;                               // the strip shows the lane this sample came from
   setTimeout(showSel, 0);
   const i = SM.list.findIndex((x) => x.id === sid);
   if (i >= 0) SM.list[i] = d.sample; else SM.list.unshift(d.sample);
@@ -3069,8 +3125,7 @@ function renderPads() {
     if (e.altKey && SM.pads[i]) return api("PUT", `/api/projects/${S.project.id}/pads/${i}`, { sid: null }).then((r) => { SM.pads = r.pads; renderPads(); drawSampleWave(); });
     if (!SM.pads[i]) return;
     el.classList.add("hit"); setTimeout(() => el.classList.remove("hit"), 140);
-    if (SPlay.engine()) { SPlay.stop(); api("POST", "/api/player/preview", { project: S.project.id, pad: i }).catch(alertErr); }   // your chosen output
-    else new Audio(`/api/projects/${S.project.id}/pads/${i}/audio?v=${Date.now()}`).play().catch(() => {});
+    Sound.once({ pad: i }, `/api/projects/${S.project.id}/pads/${i}/audio?v=${Date.now()}`).catch(alertErr);
   }));
   $$(".pad .add").forEach((b) => (b.onclick = async (e) => {
     e.stopPropagation();
@@ -3125,7 +3180,7 @@ $("#sWrap").addEventListener("mousedown", (e) => {
       window.removeEventListener("mousemove", mv); window.removeEventListener("mouseup", upSel);
       SM.selecting = false;
       if (!moved || !SM.sel || SM.sel.b - SM.sel.a < 0.01) { SM.sel = null; drawSampleWave(); }
-      showSel();
+      showSel(); SPlay.selChanged();
     };
     window.addEventListener("mousemove", mv); window.addEventListener("mouseup", upSel);
     return;
@@ -3201,7 +3256,7 @@ function showSel() {
   if (!sel) { if (box) box.remove(); return; }
   if (!box) {
     box = document.createElement("div"); box.id = "sSel"; box.draggable = true;
-    box.title = "Place it with “Place selection on lane”, or make it its own sample with “Cut to new sample”";
+    box.title = "Loops while it's highlighted (space stops, Esc clears). Place it with “Place selection on lane”, or make it its own sample with “Cut to new sample”";
     box.ondragstart = (ev) => { ev.dataTransfer.setData("text/x-sid", `sel:${SM.sid}:${SM.sel.a}:${SM.sel.b}`); ev.dataTransfer.effectAllowed = "copy"; };
     wrap.appendChild(box);
   }
@@ -3211,7 +3266,7 @@ function showSel() {
   box.style.left = `${pct(sel.a)}%`; box.style.width = `${pct(sel.b) - pct(sel.a)}%`;
   box.style.pointerEvents = SM.selecting ? "none" : "auto";   // don't grab it while still selecting
   const bn = whole ? +beats.toFixed(2) : +beats.toFixed(2);
-  box.innerHTML = `<span>${bn} beat${bn === 1 ? "" : "s"}</span>`;
+  box.innerHTML = `<span>⟳ ${bn} beat${bn === 1 ? "" : "s"}</span>`;
 }
 async function cutSelection() {
   const d = await api("POST", `/api/projects/${S.project.id}/samples/${SM.sid}/extract`, { a: SM.sel.a, b: SM.sel.b });
@@ -3223,7 +3278,7 @@ async function cutSelection() {
 setInterval(() => {
   const head = $("#sHead"), fr = SPlay.frac();
   if (!SM.open || !SM.data || fr === null) { head.style.display = "none"; return; }
-  const p = sp(), dur = sDur(), a = p.start || 0, b = p.end || dur;
+  const p = sp(), dur = sDur(), r = SPlay.region, a = r ? r.a : p.start || 0, b = r ? r.b : p.end || dur;
   let f = fr; if (p.reverse) f = 1 - f;
   const [v0, v1] = sView(), at = a + f * (b - a);
   head.style.display = at < v0 || at > v1 ? "none" : "block"; head.style.left = `${((at - v0) / (v1 - v0)) * 100}%`;
@@ -3241,6 +3296,8 @@ function arrTotal() {
 function ctxLane() {
   const smp = SM.data && SM.data.sample;
   if (HV.hover) return HV.hover.lane;
+  if (HV.prev) return HV.prev.lane;
+  if (SM.ctxPick && (SM.ctxPick === "mix" || S.waves[SM.ctxPick])) return SM.ctxPick;
   if (smp && smp.lane && smp.lane !== "import" && S.waves[smp.lane]) return smp.lane;
   return "mix";
 }
@@ -3264,41 +3321,92 @@ function drawCtx() {
   };
   if (smp && smp.lane !== "import" && smp.t1 > smp.t0) mark(smp.t0, smp.t1, "#5fd38a", "rgba(95,211,138,.22)");
   if (HV.hover) mark(HV.hover.t0, HV.hover.t1, "#ffd38a", "rgba(255,211,138,.25)");
+  const pick = SM.ctxSel || (HV.prev && HV.prev.strip ? HV.prev : null);
+  if (pick) mark(pick.t0, pick.t1, "#3b82f6", "rgba(59,130,246,.3)");
   const lbl = HV.hover ? HV.hover.label : smp ? (smp.lane === "import" ? "imported · no song spot" : `${laneLabelOf(lane)} · ${barPos(smp.t0)}`) : "";
-  $("#sCtxName").textContent = `${laneLabelOf(lane).toUpperCase()}`;
-  $("#sCtxName").title = `${lbl}\nClick the strip to hear one bar of this lane from there.`;
+  const sel = $("#sCtxLane"), lanes = ["mix", ...(S.project.out.stems || [])], key = lanes.join();
+  if (sel.dataset.key !== key) {
+    sel.dataset.key = key;
+    sel.innerHTML = lanes.map((n) => `<option value="${esc(n)}">${esc(laneLabelOf(n))}</option>`).join("");
+  }
+  sel.value = lanes.includes(lane) ? lane : "mix";
+  $("#sCtxName").title = `${lbl}\nPick a lane, then drag across the strip to pull that part in. Click to hear one bar.`;
 }
 function laneLabelOf(n) { return n === "mix" ? "Full mix" : n.includes(".") ? `${stemName(n.split(".")[0])} · ${stemName(n.split(".")[1])}` : stemName(n); }
-$("#sCtxWrap").addEventListener("click", (e) => {
-  if (!SM.open) return;
-  const r = e.currentTarget.getBoundingClientRect(), T = arrTotal(), o = S.project.out;
-  const t = ((e.clientX - r.left) / r.width) * T, bar = 240 / o.bpm;
-  const t0 = Math.max(0, o.bar1 + Math.floor((t - o.bar1) / bar) * bar);
-  audition({ lane: ctxLane(), t0, t1: t0 + bar });
+$("#sCtxLane").onchange = (e) => { const v = e.target.value; e.target.blur(); if (HV.prev) endPreview(); SM.ctxPick = v; drawCtx(); };
+// drag: that part loops in the big view, ready to Keep · drag an edge to adjust it · click: hear one bar
+// (whole bars; shift: beats, alt: anywhere)
+const stripEdge = (x, r) => {
+  const it = HV.prev && HV.prev.strip ? HV.prev : null, T = arrTotal();
+  if (!it) return null;
+  const xa = r.left + (it.t0 / T) * r.width, xb = r.left + (it.t1 / T) * r.width;
+  if (Math.min(Math.abs(x - xa), Math.abs(x - xb)) > 6) return null;
+  return Math.abs(x - xa) < Math.abs(x - xb) ? it.t1 : it.t0;           // the edge that stays put
+};
+$("#sCtxWrap").addEventListener("mousemove", (e) => {
+  e.currentTarget.style.cursor = stripEdge(e.clientX, e.currentTarget.getBoundingClientRect()) !== null ? "ew-resize" : "text";
+});
+$("#sCtxWrap").addEventListener("mousedown", (e) => {
+  if (!SM.open || e.button !== 0) return;
+  e.preventDefault();
+  const r = e.currentTarget.getBoundingClientRect(), T = arrTotal(), o = S.project.out, bar = 240 / o.bpm, lane = ctxLane();
+  const tAt = (x) => Math.max(0, Math.min(T, ((x - r.left) / r.width) * T));
+  const snap = (t, ev, how) => {
+    if (ev.altKey) return t;
+    const g = ev.shiftKey ? bar / 4 : bar;
+    return Math.max(0, Math.min(T, o.bar1 + how((t - o.bar1) / g) * g));
+  };
+  const hold = stripEdge(e.clientX, r), from = tAt(e.clientX);
+  let moved = false;
+  const move = (ev) => {
+    if (!moved && Math.abs(ev.clientX - e.clientX) < 4) return;
+    moved = true;
+    const t = tAt(ev.clientX);
+    if (hold !== null) { const x = snap(t, ev, Math.round); SM.ctxSel = { t0: Math.min(hold, x), t1: Math.max(hold, x) }; }
+    else SM.ctxSel = { t0: snap(Math.min(from, t), ev, Math.floor), t1: snap(Math.max(from, t), ev, Math.ceil) };   // every bar it touches
+    drawCtx();
+  };
+  const up = () => {
+    window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up);
+    const p = SM.ctxSel; SM.ctxSel = null;
+    if (moved && p && p.t1 - p.t0 > 0.02) {
+      const bars = (p.t1 - p.t0) / bar, at = Math.round((p.t0 - o.bar1) / bar) + 1;
+      previewHarvest({ kind: "loop", strip: true, lane, t0: p.t0, t1: p.t1, label: `${laneLabelOf(lane)} bar ${at} · ${+bars.toFixed(2)} bar${bars === 1 ? "" : "s"}` }).catch(alertErr);
+    } else if (!moved && hold === null) {
+      const t0 = Math.max(0, o.bar1 + Math.floor((from - o.bar1) / bar) * bar);
+      audition({ lane, t0, t1: Math.min(T, t0 + bar) }).catch(alertErr);
+    }
+    drawCtx();
+  };
+  window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
 });
 
 // ------------------------------------------------------------ sampler: harvest
 const HV = { items: null, kept: new Set(), filt: "all", hover: null, on: null };
 const HV_COL = { hit: "#ff6b5a", loop: "#3b82f6", vocal: "#c08cff" };
 const HV_HEAD = { hit: "DRUM HITS", loop: "LOOPS & BREAKS", vocal: "VOCAL PHRASES" };
-const hvKey = (it) => `${it.lane}@${it.t0}`;
+const hvKey = (it) => (it.strip ? `${it.lane}@${it.t0}-${it.t1}` : `${it.lane}@${it.t0}`);
 function hvAll() { return HV.items ? [...HV.items.hits, ...HV.items.loops, ...HV.items.vocals] : []; }
 function hvShown() { return hvAll().filter((it) => HV.filt === "all" || it.kind === HV.filt); }
 // hear a stretch of a lane (a harvest find, a bar of the source strip); loops repeat until stopped
 const AU = { it: null, t0: 0, loop: false, audio: null };
 async function audition(it, loop = false) {
-  SPlay.stop(); SPlay.stopSong(); stopAudition(true);
+  stopAudition(true); Sound.only("audition");
   const body = { lane: it.lane, t0: it.t0, t1: it.t1, loop };
   if (!SPlay.engine()) body.wav = true;
-  const r = await fetch(`/api/projects/${S.project.id}/audition`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+  AU.it = it; AU.t0 = performance.now(); AU.loop = loop;
+  const r = await Q.run(() => fetch(`/api/projects/${S.project.id}/audition`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }))
+    .catch((e) => { stopAudition(); throw e; });
+  if (AU.it !== it) return;                    // stopped, or something else started, while it loaded
+  if (!r.ok) { stopAudition(); throw new Error((await r.json().catch(() => ({}))).detail || r.statusText); }
   if ((r.headers.get("content-type") || "").includes("audio")) {
     const url = URL.createObjectURL(await r.blob());
+    if (AU.it !== it) return;
     const a = new Audio(url); a.loop = loop;
     a.onended = () => { URL.revokeObjectURL(url); if (AU.audio === a) stopAudition(true); };
     AU.audio = a; a.play().catch(() => {});
   }
-  AU.it = it; AU.t0 = performance.now(); AU.loop = loop;
+  AU.t0 = performance.now();
   requestAnimationFrame(auditionTick);
   hvPrevState();
 }
@@ -3368,7 +3476,7 @@ async function keepHarvest(list) {
   let last = null;
   for (const it of list) {
     const k = hvKey(it);
-    if (HV.kept.has(k)) continue;
+    if (HV.kept.has(k) && !it.strip) continue;
     const name = it.label.split(" · ").slice(0, it.kind === "loop" ? 2 : 1).join(" ");
     const res = await api("POST", `/api/projects/${S.project.id}/samples`, { lane: it.lane, t0: it.t0, t1: it.t1, name });
     HV.kept.add(k); last = res.sample;
@@ -3550,7 +3658,7 @@ function stemSelBar() {
 function hearSel(all) {
   const sel = STM.sel;
   if (!sel) return;
-  SPlay.stop();
+  Sound.only("song");
   STM.hearing = all ? "all" : "lane";
   P.setLoop([sel.t0, sel.t1], all || sel.lane === "mix" ? null : sel.lane);
   P.seek(sel.t0).then(() => P.playing ? null : P.play()).then(() => { updatePlayButtons(); stemSelBar(); }).catch(alertErr);
@@ -3584,9 +3692,7 @@ async function loadTray() {
   });
 }
 async function trayPlay(sid) {
-  stopHearing(); SPlay.stopSong();
-  if (SPlay.engine()) return api("POST", "/api/player/preview", { project: S.project.id, sid, loop: false });
-  const a = new Audio(sUrl(`${sid}_preview.wav`)); a.play().catch(() => {});
+  await Sound.once({ sid }, sUrl(`${sid}_preview.wav`));
 }
 function stemsTick(t) {
   const head = $("#stHead"), [a, b] = stView(), rows = $("#stLanes");

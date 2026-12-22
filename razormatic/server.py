@@ -850,7 +850,13 @@ def player_preview(body: dict):
     elif body.get("sid"):
         p = get(body["project"])
         _sample_or_404(p, body["sid"])
-        player().preview(p.rendered_sample(body["sid"]), body.get("loop"), carry=bool(body.get("carry")))
+        params = None
+        if body.get("sel"):                    # the highlighted part, looped, with the sample's settings
+            a, b = sorted(float(v) for v in body["sel"])
+            params = {**p.samples()[body["sid"]]["params"], "start": max(0.0, a), "end": b, "loop": True}
+            if b - a < 0.01:
+                raise HTTPException(400, "Selection is too short")
+        player().preview(p.rendered_sample(body["sid"], params), body.get("loop"), carry=bool(body.get("carry")))
     elif body.get("pad") is not None or body.get("step"):     # a pad, or a step row: {step: [lane, row]}
         p = get(body["project"])
         try:

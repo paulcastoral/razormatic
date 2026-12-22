@@ -232,3 +232,24 @@ def test_a_kept_loop_carries_on_from_the_same_spot():
     p._mix_preview(np.zeros((1300, 2), np.float32), 1300)
     p.preview(b, True, carry=True)
     assert p.pv is b and p.pv_pos == 300 and p.pv_loop
+
+
+def test_highlighted_part_loops_with_the_samples_settings(song, monkeypatch):
+    from razormatic import server
+    p = proj.Project.get(song)
+    s = p.grab("drums", 0, 4)
+    p.samples()[s["id"]]["params"] = {"reverse": True}
+    got = {}
+
+    class Fake:
+        def preview(self, data, loop=None, carry=False):
+            got.update(data=data, loop=loop)
+
+        def status(self):
+            return {}
+    monkeypatch.setattr(server, "player", lambda: Fake())
+    server.player_preview({"project": song, "sid": s["id"], "sel": [2.0, 1.0], "loop": True})
+    x = got["data"]
+    assert abs(len(x) / SR - 1.0) < 0.02 and got["loop"]
+    assert x[len(x) // 10, 0] > x[-len(x) // 10, 0]               # only that second, and still reversed
+    assert p.samples()[s["id"]]["params"] == {"reverse": True}    # the sample itself is untouched

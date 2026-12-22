@@ -568,3 +568,7 @@ input.big::-webkit-inner-spin-button,input.big::-webkit-outer-spin-button{-webki
 .lane:not(.sel) .eq{display:none}
 .lane.eqon:not(.sel) .nm > .dim{display:none}
 .lane.eqon:not(.sel) .nm::after{content:"EQ";flex:none;font-size:9px;font-weight:700;color:var(--accent);border:1px solid var(--accent);border-radius:4px;padding:0 4px}
+/* sampler song strip: lane picker, drag to select */
+#sCtxLane{width:100%;background:transparent;border-color:transparent;color:#c9cfdb;font-size:12px;padding:4px 2px;cursor:pointer}
+#sCtxLane:hover{border-color:var(--line2)}
+#samp .sctx .lanehead{padding:0 6px}

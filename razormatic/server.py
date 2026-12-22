@@ -269,7 +269,8 @@ def _sample_or_404(p: Project, sid: str):
 @app.get("/api/projects/{pid}/samples")
 def samples(pid: str):
     p = get(pid)
-    return {"samples": sorted(p.samples().values(), key=lambda s: s.get("created", 0), reverse=True), "pads": p.pads()}
+    mine = [s for s in p.samples().values() if not s.get("block")]         # not the pieces of a rebuild
+    return {"samples": sorted(mine, key=lambda s: s.get("created", 0), reverse=True), "pads": p.pads()}
 
 
 @app.get("/api/projects/{pid}/library")
@@ -808,6 +809,73 @@ def delete_clip(pid: str, cid: str):
 
 
 # ------------------------------------------------------------------ player
+# ------------------------------------------------------------------ rebuild
+@app.get("/api/projects/{pid}/rebuild")
+def rebuild(pid: str, prune: bool = False):
+    p = get(pid)
+    if not p.meta.get("out"):
+        raise HTTPException(400, "Warp the track first")
+    return p.rebuild_state(prune)
+
+
+@app.put("/api/projects/{pid}/rebuild")
+def put_rebuild(pid: str, body: dict):
+    p = get(pid)
+    try:
+        was = p.rebuild_seconds()
+        changed = p.put_rebuild(body)
+    except (KeyError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    if _player is not None and _player.loaded == f"{p.id}:rebuild":
+        for lid in changed:
+            _player.set_lane_audio(f"rb:{lid}", p.rebuild_lane(lid))
+    return {"seconds": p.rebuild_seconds(), "was": was, "changed": sorted(changed)}
+
+
+@app.post("/api/projects/{pid}/rebuild/blocks")
+def rebuild_blocks(pid: str, body: dict):
+    """Copy song material into blocks: {items: [{lane, t0, t1}], part?}."""
+    return get(pid).make_blocks(body.get("items", []), body.get("part"))
+
+
+@app.get("/api/projects/{pid}/rebuild/info/{sid}")
+def rebuild_info(pid: str, sid: str):
+    p = get(pid)
+    _sample_or_404(p, sid)
+    return p.block_info(sid)
+
+
+@app.post("/api/projects/{pid}/rebuild/keep/{sid}")
+def rebuild_keep(pid: str, sid: str):
+    p = get(pid)
+    _sample_or_404(p, sid)
+    return p.keep_block(sid)
+
+
+@app.get("/api/projects/{pid}/rebuild.wav")
+def rebuild_wav(pid: str):
+    try:
+        x = get(pid).rebuild_mix()
+    except ValueError:
+        x = np.zeros((audio.SR // 10, 2), dtype=np.float32)
+    buf = io.BytesIO()
+    sf.write(buf, x, audio.SR, format="WAV", subtype="PCM_16")
+    return Response(buf.getvalue(), media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/projects/{pid}/rebuild/export")
+def rebuild_export(pid: str):
+    p = get(pid)
+    return {"job": job(p.export_rebuild)}
+
+
+@app.post("/api/projects/{pid}/rebuild/song")
+def rebuild_song(pid: str):
+    """Make the rebuild a project of its own."""
+    p = get(pid)
+    return {"job": job(p.rebuild_to_song)}
+
+
 @app.post("/api/player/load")
 def player_load(body: dict):
     p = get(body["project"])
@@ -816,6 +884,8 @@ def player_load(body: dict):
         files = {"source": p.playback_source()}
         g = p.meta["grid"]
         grid = (g["bpm"], g["bar1"])
+    elif which == "rebuild":
+        files, grid = p.rebuild_lanes(), (p.rebuild()["bpm"], 0.0)
     else:
         files = p.lane_arrays()
         files.update(p.extra_lanes())

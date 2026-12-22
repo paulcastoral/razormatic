@@ -26,6 +26,7 @@ from . import pads as pads_mod
 from . import sections as sections_mod
 from . import export as export_mod
 from .warp import warp_to_grid
+from .rebuild import RebuildMixin
 
 log = logging.getLogger("razormatic")
 
@@ -405,7 +406,7 @@ class SamplerMixin:
         for pad in self.pads():                                       # pads first: slices you made
             if pad and pad["sid"] in self.samples():
                 cands.append({"sid": pad["sid"], "params": dict(pad["params"]), "name": pad["name"]})
-        for s in sorted(self.samples().values(), key=lambda s: -s.get("created", 0)):
+        for s in sorted((s for s in self.samples().values() if not s.get("block")), key=lambda s: -s.get("created", 0)):
             cands.append({"sid": s["id"], "params": dict(s["params"]), "name": s["name"]})
         out = []
         for c in cands[:80]:
@@ -620,6 +621,8 @@ class SamplerMixin:
         self.meta["clips"] = [c for c in self.clips() if c["sid"] != sid]
         for lane in self.step_lanes():
             lane["rows"] = [r for r in lane["rows"] if r["sid"] != sid]
+        if self.meta.get("rebuild"):
+            self.meta["rebuild"]["clips"] = [c for c in self.meta["rebuild"]["clips"] if c["sid"] != sid]
         for f in self.path("samples").glob(f"{sid}*.wav"):
             f.unlink()
         self.save()
@@ -848,7 +851,7 @@ class EditMixin:
         return st
 
 
-class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin):
+class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin, RebuildMixin):
     def __init__(self, folder: Path):
         self.dir = Path(folder)
         self.meta_path = self.dir / "project.json"
@@ -1207,7 +1210,7 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin):
         if "." in name:
             part = name.split(".", 1)[1]
             return instsep_labels().get(part, part.capitalize())
-        return instsep_labels().get(name, name.capitalize())
+        return instsep_labels().get(name, name.replace("_", " ").capitalize())
 
     def processed_lane(self, name: str, st: dict, extra: dict | None = None) -> np.ndarray | None:
         """One lane as heard: arranged, through its EQ and gain (mute / solo not applied)."""

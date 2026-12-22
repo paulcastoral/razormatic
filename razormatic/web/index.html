@@ -16,6 +16,7 @@
     <button data-tab="main" title="Arrange: lanes, edits, steps and export (2)">Arrange</button>
     <button data-tab="stems" title="Stems: every stem and instrument lane stacked; select a bit of any lane and drop it in the tray (3)">Stems</button>
     <button data-tab="samp" title="Sampler: harvest, shape and slice samples, build the DJS-1000 kit (4)">Sampler</button>
+    <button data-tab="rebuild" title="Rebuild: a blank timeline. Put parts of the song, selections and samples together in a new order, then make it a song of its own (5)">Rebuild</button>
   </nav>
   <div class="spacer"></div>
   <div id="steps" class="steps"></div>
@@ -135,6 +136,7 @@
     <div class="transport">
       <button id="mHome" class="tbtn" title="Back to the start">⏮</button>
       <button id="mPlay" class="playbtn" title="Play / pause (space)">▶</button>
+      <button id="mLoopSel" class="btn tloop" title="Loop just the selected part, on just the selected lanes (⇧L)" disabled>⟳ Selection</button>
       <button id="mLoop" class="btn tloop" title="Loop all lanes: the selection, or this many bars from the current bar (L)">⟳ Loop</button>
       <select id="mLoopLen" title="Loop length when nothing is selected"><option value="1">1 bar</option><option value="2">2 bars</option><option value="4" selected>4 bars</option><option value="8">8 bars</option><option value="16">16 bars</option></select>
     </div>
@@ -192,6 +194,7 @@
     <button class="btn mini" id="stHearAll" title="Hear the whole mix over this stretch, looped">▶ Hear all</button>
     <button class="btn mini accent" id="stKeep" title="Keep it as a sample in the tray (Enter)">⤓ To tray</button>
     <button class="btn mini" id="stKeepLib" title="Keep it in the tray and add it to the library: CLAP tags it and it's filed in ~/Razormatic/library">＋ Library</button>
+    <button class="btn mini" id="stToRb" title="Add it to the end of the Rebuild timeline (R)">→ Rebuild</button>
     <button class="btn mini" id="stToSampler" title="Keep it and open it in the Sampler">Open in Sampler →</button>
     <button class="btn mini" id="stClear" title="Clear the selection (Esc)">✕</button>
   </div>
@@ -319,6 +322,51 @@
   </div>
 </section>
 
+<!-- REBUILD: a blank timeline for the song's parts and any samples -->
+<section id="rebuild" class="screen hidden">
+  <div class="mbar">
+    <input id="rbName" type="text" spellcheck="false" title="The name it's exported or saved as">
+    <div class="spacer"></div>
+    <div class="transport">
+      <button id="rbHome" class="tbtn" title="Back to the start">⏮</button>
+      <button id="rbPlay" class="playbtn" title="Play / stop (space)">▶</button>
+      <button id="rbLoop" class="btn tloop" title="Loop the selected blocks, or 4 bars from the playhead (L). Dragging on the ruler loops that stretch.">⟳ Loop</button>
+    </div>
+    <div class="readout mono"><span class="rpos"><b id="rbPos">1.1</b></span><span id="rbSec" class="dim"></span></div>
+    <div class="spacer"></div>
+    <button id="rbUndo" class="tbtn" title="Undo (⌘Z)" disabled>↶</button>
+    <button id="rbRedo" class="tbtn" title="Redo (⇧⌘Z)" disabled>↷</button>
+    <button id="rbExport" class="btn" title="Mix it down to a WAV in the exports folder">⇪ Export WAV</button>
+    <button id="rbSong" class="btn export" title="Make it a project of its own: its lanes become the stems, so Arrange, Stems and the Sampler all work on it">Make it a song →</button>
+  </div>
+  <div id="rbView" class="rbview">
+    <div class="strulerrow"><div class="rbcorner"></div><div class="canvaswrap" id="rbRuler" title="Click: playhead · drag: loop · scroll: zoom"></div></div>
+    <div id="rbLanes" class="rblanes"></div>
+    <div id="rbHead" class="sthead-line"></div>
+    <div id="rbHint" class="rbhint hidden"><b>An empty timeline</b><span>Drag parts of the song up from below, or hit ＋ to add them one after another.<br>In Arrange or Stems, select anything and press <b>R</b> to send it here.</span></div>
+  </div>
+  <div class="stselbar" id="rbSelBar">
+    <span class="mono" id="rbSelInfo"></span>
+    <span class="rbacts">
+      <button class="btn mini" id="rbDup" title="A copy right after it (⌘D). Option-drag copies too.">Duplicate</button>
+      <button class="btn mini" id="rbCut" title="Split at the playhead (S)">Split</button>
+      <button class="btn mini" id="rbToSamp" title="Open this block in the Sampler">Open in Sampler</button>
+      <button class="btn mini" id="rbDel" title="Delete, leaving the gap">Delete</button>
+      <button class="btn mini" id="rbClose" title="Delete and pull everything after it up (⇧ delete)">Delete + close gap</button>
+    </span>
+    <div class="spacer"></div>
+    <label class="dim tiny">snap <select id="rbSnap"><option value="4" selected>1 bar</option><option value="1">1 beat</option><option value="0.5">1/8</option><option value="0.25">1/16</option><option value="0">off</option></select></label>
+    <button class="btn mini" id="rbOut" title="Zoom out">−</button><button class="btn mini" id="rbIn" title="Zoom in">＋</button><button class="btn mini" id="rbFit" title="See all of it">fit</button>
+  </div>
+  <div class="sttray">
+    <div id="rbTabs" class="rbtabs"><button data-t="parts">Song parts</button><button data-t="samples">Samples</button></div>
+    <div id="rbItems" class="sttrayitems"></div>
+    <button class="btn mini hidden" id="rbImport" title="Bring in audio files. You can also drop them on the timeline.">+ Import</button>
+    <button class="btn mini hidden" id="rbBank" title="Samples saved in ~/Razormatic/bank">Bank</button>
+    <input type="file" id="rbFiles" multiple accept="audio/*,.wav,.aif,.aiff,.flac,.mp3,.m4a,.ogg" hidden>
+  </div>
+</section>
+
 <!-- JOB OVERLAY -->
 <div id="overlay" class="overlay hidden">
   <div class="ovbox">
@@ -348,5 +396,6 @@
   </div>
 </div>
 <script src="/static/app.js"></script>
+<script src="/static/rebuild.js"></script>
 </body>
 </html>

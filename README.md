@@ -73,6 +73,8 @@ Nothing is filed on its own. Hit **＋ Add to library** on a sample (Sampler), *
    - **Write to DJS stick** puts the 16 pads on a DJS-1000 USB stick as a ready-to-load project, with no stop in Project Creator: samples (16-bit, 64 s max) with their `.dat` sidecars in `PIONEER DJ SAMPLER/Samples/Razormatic/<name>/`, and `Projects/<name>.prj` at the song's BPM. Each pad gets its layout settings (One-Shot / Gate / Loop, Master Tempo); a Loop pad that lasts a clean number of bars gets that bar count, so it locks to tempo. A project with the same name is kept as `.prj.bak`. Eject the stick, then load the project on the DJS.
    - **Export kit folder** writes `~/Razormatic/kits/<name>/01–16 *.wav` (16-bit, 64 s max per pad) plus a Pad sheet, for DJS-TSP Project Creator.
    - Grabs are never changed; every setting is a recipe you can undo.
+   - **Rebuild** (tab 5): a blank timeline next to the song. Add song parts with ＋, press R on a selection in Arrange or
+     Stems, or drag in samples; then export a WAV, or **Make it a song** for a new project with the rebuild's lanes as stems.
 
 Projects live in `~/Razormatic/projects/<track>/`: the source, `warped.wav`, `stems/`, `exports/` and `project.json`.
 

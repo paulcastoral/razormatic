@@ -74,12 +74,13 @@ const P = {
     this.fallback = !(S.status && S.status.player && S.status.player.available);
     if (this.fallback) {
       const a = $("#fallbackAudio");
-      a.src = which === "source" ? `/api/projects/${S.project.id}/file/${sourceFile()}` : `/api/projects/${S.project.id}/arranged.wav?v=${Date.now()}`;
+      a.src = which === "source" ? `/api/projects/${S.project.id}/file/${sourceFile()}` : `/api/projects/${S.project.id}/${which === "rebuild" ? "rebuild" : "arranged"}.wav?v=${Date.now()}`;
       this.pos = 0;
       return;
     }
     const st = await api("POST", "/api/player/load", { project: S.project.id, which });
     this.dur = st.duration; this.pos = st.pos;
+    if (which === "rebuild") return rbSettings();
     for (const [n, v] of Object.entries(S.lanes)) api("POST", "/api/player", { lane: n, settings: v });
   },
   loopR: null,
@@ -364,7 +365,7 @@ function setScreen(name) {
   if (name !== "stems" && STM.hearing) stopHearing();
   if (name !== "samp" && SM.open) { SM.open = false; SPlay.stop(); stopAudition(true); }
   S.screen = name;
-  ["home", "grid", "main", "stems", "samp"].forEach((n) => $(`#${n}`).classList.toggle("hidden", n !== name));
+  ["home", "grid", "main", "stems", "samp", "rebuild"].forEach((n) => $(`#${n}`).classList.toggle("hidden", n !== name));
   const ready = !!(S.project && S.project.out && S.project.stage === "ready");
   $("#tabs").classList.toggle("hidden", name === "home");
   $$("#tabs button").forEach((b) => {
@@ -381,6 +382,7 @@ async function showTab(tab) {
   if (tab === "main") return showMain();
   if (tab === "stems") return openStems();
   if (tab === "samp") return openSampler();
+  if (tab === "rebuild") return openRebuild();
 }
 $$("#tabs button").forEach((b) => (b.onclick = () => showTab(b.dataset.tab).catch(alertErr)));
 
@@ -681,7 +683,7 @@ const LANE_COLORS = { drums: "#ffb35c", bass: "#6fe0ff", vocals: "#ff8fc8", othe
 const DEEPER = { drums: "kick / snare / toms / hats / ride / crash", vocals: "lead / backing vocals",
   other: "instruments: piano / keys / guitar / horns / strings ..." };
 const STEM_NAMES = { acoustic: "Acoustic gtr", horns: "Horns & wind", fx: "FX", rest: "Rest" };
-const stemName = (w) => STEM_NAMES[w] || w[0].toUpperCase() + w.slice(1);
+const stemName = (w) => STEM_NAMES[w] || w[0].toUpperCase() + w.slice(1).replace(/_/g, " ");
 const isStep = (n) => n.startsWith("steps:");
 const stepLane = (n) => (S.steps || []).find((l) => `steps:${l.id}` === n);
 const isCopy = (n) => n.startsWith("copy:");
@@ -988,6 +990,27 @@ $("#mLoopLen").onchange = () => {       // with a loop running: make it this man
   if (S.range) setRange(null);
   setLoopAll({ t0, t1: Math.min(o.duration, t0 + +$("#mLoopLen").value * bl) });
 };
+// loop just the selection, on just its lanes (the button by Play, or shift-L)
+async function toggleLoopSel() {
+  if (S.looping) { S.looping = false; P.setLoop(null); }
+  else {
+    if (!S.range) return flash("Drag on a lane to select something first");
+    if (S.loopAll) { S.loopAll = null; $("#mLoop").classList.remove("looping"); $("#mLoop").textContent = "⟳ Loop"; }
+    const sp = selSpan();
+    S.looping = true; loopSelection();
+    const t = P.now();
+    if (!P.playing || t < sp.t0 || t >= sp.t1) await P.seek(sp.t0);
+    if (!P.playing) await P.play();
+  }
+  updatePlayButtons(); drawRanges(); loopSelButton();
+  if (S.sel && !S.edit && !S.selClip) selectLane(S.sel);
+}
+function loopSelButton() {
+  const b = $("#mLoopSel");
+  b.disabled = !S.range && !S.looping; b.classList.toggle("looping", !!S.looping);
+  b.textContent = S.looping ? "■ Selection" : "⟳ Selection";
+}
+$("#mLoopSel").onclick = () => toggleLoopSel().catch(alertErr);
 $("#lanesHead").onclick = () => foldAll();
 $("#mRegrid").onclick = () => { P.stop(true); showGrid(); };
 async function splitDeeper(n) {
@@ -1049,7 +1072,7 @@ function selectLane(n) {
     <div class="col"><span class="k">&nbsp;</span>
       <button class="btn accent" id="dToSampler" ${r ? "" : "disabled"}>Send to Sampler →</button>
       <button class="btn" id="dCopy" ${r ? "" : "disabled"} title="⌘C · copies the selection onto a lane right under this one, ready to drag. Shift-click (⇧⌘C) for another copy lane.">⎘ Copy to lane below</button>
-      <button class="btn${S.looping ? " looping" : ""}" id="dPlaySel" ${r ? "" : "disabled"}>${S.looping ? "■ Release loop" : "⟳ Loop selection"}</button>
+      <button class="btn" id="dToRb" ${r ? "" : "disabled"} title="Add it to the end of the Rebuild timeline (R)">→ Rebuild</button>
     </div>
     <div class="col dim"><span class="k">LANE</span>${st.solo ? "solo" : st.mute ? "muted" : "playing"} · ${st.gain_db > 0 ? "+" : ""}${st.gain_db} dB
       <a href="/api/projects/${S.project.id}/file/${n === "mix" ? "warped.wav" : `stems/${n.replace(".", "/")}.wav`}" download>${n === "mix" ? "warped.wav" : `${n}.wav`}</a></div>
@@ -1064,17 +1087,7 @@ function selectLane(n) {
   if (r) {
     $("#dToSampler").onclick = () => grabToSampler(r).catch(alertErr);
     $("#dCopy").onclick = (e) => copySelection(e.shiftKey).catch(alertErr);
-    $("#dPlaySel").onclick = async () => {
-      if (S.looping) { S.looping = false; P.setLoop(null); }
-      else {
-        if (S.loopAll) { S.loopAll = null; $("#mLoop").classList.remove("looping"); $("#mLoop").textContent = "⟳ Loop"; }
-        S.looping = true; P.setLoop([r.t0, r.t1], r.lane);
-        const t = P.now();
-        if (!P.playing || t < r.t0 || t >= r.t1) await P.seek(r.t0);
-        if (!P.playing) await P.play();
-      }
-      updatePlayButtons(); drawRanges(); selectLane(n);
-    };
+    $("#dToRb").onclick = () => rbAddRange().catch(alertErr);
   }
 }
 
@@ -1198,6 +1211,7 @@ function setRange(r, extras) {
 }
 function drawRanges() {
   $$(".selbox").forEach((b) => b.remove());
+  loopSelButton();
   if (!S.range || S.screen !== "main") return;
   const span = mainSpan(), many = S.ranges.length > 0;
   selAll().forEach((r, i) => {
@@ -1274,6 +1288,7 @@ function updatePlayButtons() {
   $("#gPlay").textContent = P.playing ? "■ Stop" : "▶ Play with click";
   $("#mPlay").textContent = P.playing ? "❚❚" : "▶";
   $("#mPlay").classList.toggle("on", P.playing);
+  if (S.screen === "rebuild") rbButtons();
 }
 function tick() {
   const t = P.now();
@@ -1297,6 +1312,7 @@ function tick() {
     $("#mTime").textContent = `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, "0")}`;
     stepPlayhead(t);
   } else if (S.screen === "stems" && S.project && S.project.out) stemsTick(t);
+  else if (S.screen === "rebuild" && S.project && S.project.out) rbTick(t);
   if (P.fallback && P.playing && $("#fallbackAudio").paused) { P.playing = false; updatePlayButtons(); }
   if (P.fallback && P.loopR && P.playing) {
     const au = $("#fallbackAudio"), [a, b] = P.loopR, t = au.currentTime;
@@ -1317,13 +1333,14 @@ document.addEventListener("keydown", async (e) => {
   if (!$("#bankDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#bankDlg").classList.add("hidden"); return; }
   if (!$("#libDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#libDlg").classList.add("hidden"); return; }
   if (e.code === "Escape" && S.screen === "main" && S.range) { setRange(null); return; }
-  if (S.project && S.screen !== "home" && !e.metaKey && !e.ctrlKey && !e.altKey && ["Digit1", "Digit2", "Digit3", "Digit4"].includes(e.code)) {
-    showTab({ Digit1: "grid", Digit2: "main", Digit3: "stems", Digit4: "samp" }[e.code]).catch(alertErr); return;
+  if (S.project && S.screen !== "home" && !e.metaKey && !e.ctrlKey && !e.altKey && ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5"].includes(e.code)) {
+    showTab({ Digit1: "grid", Digit2: "main", Digit3: "stems", Digit4: "samp", Digit5: "rebuild" }[e.code]).catch(alertErr); return;
   }
   if ((S.screen === "main" || S.screen === "stems") && (e.code === "BracketLeft" || e.code === "BracketRight") && !e.metaKey && !e.ctrlKey) {
     e.preventDefault(); jumpCue(e.code === "BracketRight" ? 1 : -1); return;
   }
   if (S.screen === "stems") { stemsKey(e); return; }
+  if (S.screen === "rebuild") { rbKey(e); return; }
   if (S.screen === "samp") {
     if (HV.prev) {
       if (e.code === "Space") { e.preventDefault(); $("#hPrevPlay").click(); }
@@ -1353,7 +1370,8 @@ document.addEventListener("keydown", async (e) => {
   if ((e.code === "ArrowUp" || e.code === "ArrowDown") && S.screen === "main" && !S.edit && !SM.open && !e.metaKey && !e.ctrlKey && S.sel) {
     e.preventDefault(); moveLaneSel(e.code === "ArrowDown" ? 1 : -1, e.shiftKey); return;
   }
-  if (e.code === "KeyL" && S.screen === "main" && !e.metaKey && !e.ctrlKey) { $("#mLoop").click(); return; }
+  if (e.code === "KeyL" && S.screen === "main" && !e.metaKey && !e.ctrlKey) { if (e.shiftKey) toggleLoopSel().catch(alertErr); else $("#mLoop").click(); return; }
+  if (e.code === "KeyR" && S.screen === "main" && !S.edit && !e.metaKey && !e.ctrlKey) { rbAddRange().catch(alertErr); return; }
   if ((e.code === "ArrowLeft" || e.code === "ArrowRight") && S.screen === "main" && loopRegion()) {
     // beat jump the loop: by its own length, or one beat with shift
     e.preventDefault();
@@ -1624,23 +1642,13 @@ function showMultiSel() {
     <div class="col"><span class="k">&nbsp;</span>
       <button class="btn accent" id="mToSampler">${groups.length > 1 ? `Send ${groups.length} to Sampler →` : "Send to Sampler →"}</button>
       <button class="btn" id="mCopy" title="⌘C · each one onto a copy lane under its first lane">⎘ Copy to lane below</button>
-      <button class="btn${S.looping ? " looping" : ""}" id="mPlaySel" title="Loops ${barPos(sp.t0)} → ${barPos(sp.t1)} with just these lanes">${S.looping ? "■ Release loop" : "⟳ Loop selection"}</button>
+      <button class="btn" id="mToRb" title="Add them to the end of the Rebuild timeline, each on its own lane (R)">→ Rebuild</button>
     </div>
     <div class="col"><span class="k">&nbsp;</span><button class="btn" id="mSelNone">Clear selection (Esc)</button></div>`;
   $("#mToSampler").onclick = () => grabGroups(groups).catch(alertErr);
   $("#mCopy").onclick = (e) => copySelection(e.shiftKey).catch(alertErr);
   $("#mSelNone").onclick = () => setRange(null);
-  $("#mPlaySel").onclick = async () => {
-    if (S.looping) { S.looping = false; P.setLoop(null); }
-    else {
-      if (S.loopAll) { S.loopAll = null; $("#mLoop").classList.remove("looping"); $("#mLoop").textContent = "⟳ Loop"; }
-      S.looping = true; loopSelection();
-      const t = P.now();
-      if (!P.playing || t < sp.t0 || t >= sp.t1) await P.seek(sp.t0);
-      if (!P.playing) await P.play();
-    }
-    updatePlayButtons(); drawRanges(); showMultiSel();
-  };
+  $("#mToRb").onclick = () => rbAddRange().catch(alertErr);
 }
 async function grabGroups(groups) {
   SPlay.stopSong();
@@ -1797,6 +1805,7 @@ async function openBank() {
     $("#bkGo").onclick = async () => {
       $("#bankDlg").classList.add("hidden");
       const got = afterImport(await api("POST", `/api/projects/${S.project.id}/samples/import-bank`, { files: [...sel] }));
+      if (S.screen === "rebuild") return rbTray();
       if (got.length) { if (!SM.open) await openSampler(got[0].id); else loadSample(got[0].id); }
     };
   };
@@ -1948,6 +1957,7 @@ function openSecMenu(bl, t, x, y) {
     <button class="smi" data-a="rename">Rename…</button>
     <button class="smi" data-a="split" ${canSplit ? "" : "disabled"}>Split at ${barPos(snapBeat(t, 4) + 1e-3)}</button>
     <button class="smi" data-a="merge" ${bl.si < S.sections.length - 1 ? "" : "disabled"}>Merge with the next section</button>
+    <button class="smi" data-a="rebuild">Add it to Rebuild →</button>
     <button class="smi" data-a="select">Select it in edit mode</button>
     <button class="smi dim" data-a="redetect">Detect all sections again${S.status && S.status.structure ? " (all-in-one)" : ""}</button>
     <div class="smh dim tiny">${S.project.out.sections_by === "all-in-one" ? "Sections by all-in-one, snapped to the grid" : "Sections by Razormatic's own detection"}</div>`;
@@ -1960,6 +1970,7 @@ function openSecMenu(bl, t, x, y) {
     const auto = s.name === s.kind || s.name.startsWith(`${s.kind} `);      // only rename it if the name was automatic
     saveSections(S.sections.map((x, i) => (i === bl.si ? { ...x, kind: k, name: auto ? kindName(k) : x.name } : x))).catch(alertErr);
   }));
+  m.querySelector('[data-a="rebuild"]').onclick = () => { close(); rbAddPart(bl, s.name).catch(alertErr); };
   m.querySelector('[data-a="rename"]').onclick = () => { close(); renameSection(bl.si); };
   m.querySelector('[data-a="split"]').onclick = () => {
     close();
@@ -2664,6 +2675,7 @@ const sUrl = (f) => `/api/projects/${S.project.id}/file/samples/${f}?v=${Date.no
 
 async function openSampler(sid) {
   if (S.loaded !== S.project.id) await showMain();   // the sampler leans on the song's lanes and clips
+  if (P.which === "rebuild") await P.load("mix");
   setScreen("samp"); steps(4);
   SM.open = true;
   await loadLib();
@@ -3755,6 +3767,7 @@ function stemsKey(e) {
     if (STM.sel) hearSel(false); else P.play().then(updatePlayButtons);
   } else if (e.code === "Enter" && STM.sel) { e.preventDefault(); keepSel(false).catch(alertErr); }
   else if (e.code === "Escape") { STM.sel = null; stopHearing(); stemStates(); drawStems(); }
+  else if (e.code === "KeyR" && STM.sel && !e.metaKey && !e.ctrlKey) $("#stToRb").click();
 }
 $("#stPlay").onclick = () => {
   if (P.playing) { stopHearing(); P.stop(); updatePlayButtons(); } else P.play().then(updatePlayButtons);
@@ -3762,6 +3775,7 @@ $("#stPlay").onclick = () => {
 $("#stHear").onclick = () => (STM.hearing === "lane" ? stopHearing() : hearSel(false));
 $("#stHearAll").onclick = () => (STM.hearing === "all" ? stopHearing() : hearSel(true));
 $("#stKeep").onclick = () => keepSel(false).catch(alertErr);
+$("#stToRb").onclick = () => { if (STM.sel) rbAddSong([{ lane: STM.sel.lane, t0: STM.sel.t0, t1: STM.sel.t1 }]).catch(alertErr); };
 $("#stToSampler").onclick = () => keepSel(true).catch(alertErr);
 $("#stClear").onclick = () => { STM.sel = null; stopHearing(); stemStates(); drawStems(); };
 $("#stFit").onclick = () => { STM.view = null; drawStems(); };

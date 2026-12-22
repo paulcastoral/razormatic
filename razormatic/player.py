@@ -279,9 +279,16 @@ class Player:
             if "grid" in kw:
                 self.grid = tuple(kw["grid"])
 
-    def preview(self, data: np.ndarray | None = None, loop: bool | None = None):
-        """Play a sample (the sampler's preview) through the same output, from the top."""
+    def preview(self, data: np.ndarray | None = None, loop: bool | None = None, carry: bool = False):
+        """Play a sample (the sampler's preview) through the same output, from the top.
+        carry: swap the sound under what's playing and stay at the same spot (nothing playing: stay quiet)."""
         with self.lock:
+            if carry:
+                if self.pv is None or data is None or not len(data):
+                    return
+                self.pv, self.pv_pos = data, self.pv_pos % len(data)
+                self.pv_loop = bool(loop)
+                return
             if loop is not None:
                 self.pv_loop = bool(loop)
             if data is not None:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -136,6 +137,30 @@ def _aubio_pitch(y: np.ndarray, sr: int) -> float | None:
     return float(np.median(near))
 
 
+_pyin_lock = threading.Lock()
+_pyin_free = False
+
+
+def free_pyin() -> None:
+    """Let the audio play on while pYIN works. Its core (librosa's Viterbi search) is compiled code
+    that holds Python's lock for a second or more on a loop, and the sound callback needs that lock:
+    the music cut out on every Keep. The same function, compiled to release the lock: same results."""
+    global _pyin_free
+    with _pyin_lock:
+        if _pyin_free:
+            return
+        _pyin_free = True                    # tried once, whatever happens
+        try:
+            import librosa
+            import numba
+            from librosa import sequence
+            sequence._viterbi = numba.jit(nopython=True, nogil=True)(sequence._viterbi.py_func)
+            t = np.arange(SR // 8) / SR      # compile it now, not on the first Keep
+            librosa.pyin(np.sin(2 * np.pi * 220 * t).astype(np.float32), fmin=40, fmax=1600, sr=22050, frame_length=2048)
+        except Exception as e:               # a librosa that's built differently: as it was
+            log.warning("pitch detection may interrupt playback: %s", e)
+
+
 def detect_pitch(data: np.ndarray, sr: int = SR) -> dict | None:
     """Rough root note of a sample, for snap-to-key. None if it's unpitched (drums).
     aubio's pitch tracker first (fast, and it says how sure it is); librosa's pYIN otherwise."""
@@ -150,6 +175,7 @@ def detect_pitch(data: np.ndarray, sr: int = SR) -> dict | None:
         return {"note": NOTES[pc], "pc": pc, "midi": round(fast, 2),
                 "cents": int(round((fast - round(fast)) * 100)), "confidence": "clear"}
     y22 = librosa.resample(y, orig_sr=sr, target_sr=22050)
+    free_pyin()
     try:
         f0, voiced, prob = librosa.pyin(y22, fmin=40, fmax=1600, sr=22050, frame_length=2048)
         f0 = f0[voiced & (prob > 0.5)] if voiced is not None else np.array([])

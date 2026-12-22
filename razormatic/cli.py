@@ -31,6 +31,10 @@ def _cmd_app(args):
         if not args.no_browser:
             webbrowser.open(url)
         return
+    from . import sampler
+    warm = threading.Timer(3, sampler.free_pyin)      # ready before the first Keep
+    warm.daemon = True
+    warm.start()
     if args.no_browser or args.browser or not _have_window():
         print(f"Razormatic is running at {url}  (Ctrl-C to quit)")
         if not args.no_browser:

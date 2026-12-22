@@ -195,3 +195,40 @@ def test_instruments_never_split_on_this_mac(song, monkeypatch, tmp_path):
         p.split_deeper("other")
     with pytest.raises(RuntimeError, match="not signed in"):
         stems._separate(p.path("warped.wav"), tmp_path / "o", quality="inst")
+
+
+def test_keeping_a_sample_doesnt_freeze_the_sound():
+    """The pitch search on a loop used to hold Python's lock (and so the audio callback) for its whole run."""
+    import time
+    from razormatic import sampler as smp
+    smp.free_pyin()
+    x = np.random.default_rng(0).normal(0, 0.1, (SR * 6, 2)).astype(np.float32)      # nothing for aubio: pYIN runs
+    smp.detect_pitch(x[:SR])
+    gaps, on = [], [1]
+
+    def tick():
+        last = time.perf_counter()
+        while on:
+            time.sleep(0.005)
+            now = time.perf_counter()
+            gaps.append(now - last)
+            last = now
+    t = threading.Thread(target=tick)
+    t.start()
+    smp.detect_pitch(x)
+    on.clear()
+    t.join()
+    assert max(gaps) < 0.25
+
+
+def test_a_kept_loop_carries_on_from_the_same_spot():
+    from razormatic.player import Player
+    p = Player.__new__(Player)
+    p.lock, p.pv, p.pv_pos, p.pv_loop = threading.Lock(), None, 0, False
+    a, b = np.zeros((1000, 2), np.float32), np.ones((1000, 2), np.float32)
+    p.preview(b, True, carry=True)
+    assert p.pv is None                       # stopped meanwhile: stays quiet
+    p.preview(a, True)
+    p._mix_preview(np.zeros((1300, 2), np.float32), 1300)
+    p.preview(b, True, carry=True)
+    assert p.pv is b and p.pv_pos == 300 and p.pv_loop

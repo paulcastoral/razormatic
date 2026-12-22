@@ -850,7 +850,7 @@ def player_preview(body: dict):
     elif body.get("sid"):
         p = get(body["project"])
         _sample_or_404(p, body["sid"])
-        player().preview(p.rendered_sample(body["sid"]), body.get("loop"))
+        player().preview(p.rendered_sample(body["sid"]), body.get("loop"), carry=bool(body.get("carry")))
     elif body.get("pad") is not None or body.get("step"):     # a pad, or a step row: {step: [lane, row]}
         p = get(body["project"])
         try:

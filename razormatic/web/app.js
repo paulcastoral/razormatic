@@ -2541,7 +2541,10 @@ const SPlay = {
   engine() { return !P.fallback; },
   stopSong() { if (P.playing) { P.stop(); updatePlayButtons(); } },
   async load(url) {
-    if (this.engine()) { if (this.playing) this.play(); return; }   // the engine renders it itself
+    if (this.engine()) {                             // the engine renders it itself
+      if (this.playing) { if (this.loop) this.carry(); else this.play(); }
+      return;
+    }
     this.ctx = this.ctx || new (window.AudioContext || window.webkitAudioContext)();
     const ab = await (await fetch(url, { cache: "no-store" })).arrayBuffer();
     this.buf = await this.ctx.decodeAudioData(ab);
@@ -2566,6 +2569,14 @@ const SPlay = {
     src.onended = () => { if (this.src === src) { this.playing = false; this.src = null; $("#sPlay").textContent = "▶ Preview"; } };
     src.start(); this.src = src; this.t0 = this.ctx.currentTime; this.playing = true;
     $("#sPlay").textContent = "■ Stop";
+  },
+  // the loop that's sounding becomes this sample, without a gap or a jump
+  async carry() {
+    this.playing = true; $("#sPlay").textContent = "■ Stop";
+    const st = await api("POST", "/api/player/preview", { project: S.project.id, sid: SM.sid, loop: this.loop, carry: true }).catch(() => null);
+    if (!this.playing) return;
+    if (!st || !st.preview) { this.playing = false; $("#sPlay").textContent = "▶ Preview"; return; }
+    this.dur = st.preview.len; this.t0 = performance.now() / 1000 - st.preview.pos;
   },
   stop(quiet) {
     if (this.engine()) { if (this.playing) api("POST", "/api/player/preview", { stop: true }).catch(() => {}); }
@@ -2619,10 +2630,13 @@ async function grabToSampler(r) {
   SM.sid = res.sample.id;
   await openSampler(res.sample.id);
 }
-async function loadSample(sid) {
+async function loadSample(sid, from) {            // from: the harvest find it was kept from
   if (SM.saveNow) await SM.saveNow().catch(alertErr);       // a change still waiting to be saved
   const d = await api("GET", `/api/projects/${S.project.id}/samples/${sid}`);
   if (SM.sid !== sid) SM.view = null;
+  // kept while it's sounding: don't cut it. A loop carries on as the new sample, a hit rings out
+  const live = !!from && AU.it === from && !AU.audio && SPlay.engine();
+  if (live) { AU.it = null; $("#sHead").style.display = "none"; }
   if (HV.prev) endPreview(true);
   SM.sid = sid; SM.data = d; SM.params = Object.assign({}, d.sample.params); SM.sel = null;
   setTimeout(showSel, 0);
@@ -2631,6 +2645,7 @@ async function loadSample(sid) {
   SPlay.stop(); SPlay.setLoop(!!SM.params.loop); $("#sLoop").checked = !!SM.params.loop;
   SPlay.load(sUrl(`${sid}_preview.wav`)).catch(() => {});
   renderSampler();
+  if (live && SPlay.loop) await SPlay.carry();
 }
 function sDur() { return SM.data ? SM.data.sample.duration : 1; }
 
@@ -3362,7 +3377,7 @@ async function keepHarvest(list) {
     }
     SM.list.unshift(res.sample);
   }
-  if (last) await loadSample(last.id);
+  if (last) await loadSample(last.id, list.length === 1 ? list[0] : null);
   renderHarvest(); renderSampler();
   return last;
 }

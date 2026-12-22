@@ -82,6 +82,7 @@ def test_removed_soloed_lane_doesnt_silence_the_song():
     p = Player.__new__(Player)
     p.lock, p.state, p.eqz, p.audition, p.loop, p.pos, p.click = threading.RLock(), {}, {}, None, None, 0, False
     p.lanes = {"drums": np.ones((100, 2), np.float32), "copy:x": np.ones((100, 2), np.float32)}
+    p.loaded = "x:mix"
     p.set(lane="copy:x", settings={"solo": True})
     p.set_lane_audio("copy:x", None)
     out = np.zeros((50, 2), np.float32)

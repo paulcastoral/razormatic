@@ -126,3 +126,28 @@ def test_deleting_a_sample_takes_it_off_the_timeline(song):
     p.put_rebuild({"lanes": [lane("bass")], "clips": [{"id": "1", "sid": s, "lane": "bass", "at": 0}]})
     p.delete_sample(s)
     assert p.rebuild()["clips"] == [] and p.rebuild_lanes() == {}
+
+
+def test_reversed_blocks(song):
+    p = proj.Project.get(song)
+    s = block(p, "drums", 4, 6)
+    src = p.lane_array("drums")[4 * SR: 6 * SR]
+    put = lambda **c: p.put_rebuild({"lanes": [lane("drums")], "clips": [{"id": "1", "sid": s, "lane": "drums", "at": 0, **c}]})
+    put(rev=True)
+    assert np.allclose(p.rebuild_lane("drums")[500:-500], src[::-1][500:-500], atol=1e-3)
+    # the first half second, backwards: off counts from the end (what the app sends: secs - off - len)
+    put(rev=True, off=1.5, len=0.5)
+    assert np.allclose(p.rebuild_lane("drums")[500:SR // 2 - 500], src[:SR // 2][::-1][500:-500], atol=1e-3)
+    put()
+    assert "rev" not in p.rebuild()["clips"][0]
+    assert np.allclose(p.rebuild_lane("drums")[500:-500], src[500:-500], atol=1e-3)
+
+
+def test_late_rebuild_settings_dont_reach_the_song():
+    from razormatic.player import Player
+    pl = Player.__new__(Player)
+    import threading
+    pl.lock, pl.state, pl.loaded, pl.eqz = threading.RLock(), {}, "x:mix", {}
+    pl.set(lane="rb:1", settings={"solo": True})
+    pl.set(lane="drums", settings={"gain_db": -3})
+    assert pl.state == {"drums": {"gain_db": -3}}

@@ -247,7 +247,8 @@ class Player:
 
     def set(self, **kw):
         with self.lock:
-            if "lane" in kw:
+            # a late setting for the timeline that isn't loaded any more is dropped (a solo there would mute this one)
+            if "lane" in kw and str(kw["lane"]).startswith("rb:") == str(self.loaded or "").endswith(":rebuild"):
                 self.state.setdefault(kw["lane"], {}).update(kw.get("settings", {}))
             if "pos" in kw:
                 self.pos = int(max(0, min(self.length, float(kw["pos"]) * self.sr)))

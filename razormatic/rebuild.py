@@ -73,6 +73,8 @@ class RebuildMixin:
                 raise KeyError(f"no lane {c['lane']}")
             k = {"id": str(c["id"])[:16], "sid": c["sid"], "lane": c["lane"], "at": round(max(0.0, float(c["at"])), 6),
                  "off": round(max(0.0, float(c.get("off") or 0)), 6), "len": None if c.get("len") is None else round(float(c["len"]), 6)}
+            if c.get("rev"):                            # plays backwards; off then counts from the sound's end
+                k["rev"] = True
             if k["len"] is not None and k["len"] < 0.01:
                 raise ValueError("That block would be empty")
             clips.append(k)
@@ -158,6 +160,8 @@ class RebuildMixin:
         """Does block b pick up exactly where a leaves off (the same audio, uncut)?"""
         if abs(self._clip_end(a) - b["at"]) > JOIN:
             return False
+        if bool(a.get("rev")) != bool(b.get("rev")) or (a.get("rev") and a["sid"] != b["sid"]):
+            return False
         sa, sb = self.samples()[a["sid"]], self.samples()[b["sid"]]
         ends, starts = (a.get("off") or 0) + self._clip_len(a), b.get("off") or 0
         if a["sid"] == b["sid"]:
@@ -175,6 +179,8 @@ class RebuildMixin:
         buf = np.zeros((n, 2), dtype=np.float32)
         for c in clips:
             x = self.rendered_sample(c["sid"])
+            if c.get("rev"):
+                x = x[::-1]
             start = int(round(c["at"] * SR))
             want = min(int(round(self._clip_end(c) * SR)) - start, n - start)      # to where the next one starts: no gap from rounding
             if want <= 0 or not len(x):

@@ -1,7 +1,7 @@
 // Rebuild tab: a blank timeline for putting the song back together (rebuild.py renders it).
 // Loaded after app.js and uses its helpers ($, api, P, Sound, layer, fit, ...).
 // A block: { id, sid, lane, at, off, len }. len past the end of its sound loops it. Seconds from bar 1.
-const RB = { pid: null, bpm: 120, name: "", lanes: [], clips: [], info: {}, sel: new Set(), view: null, snap: 4, undo: [], redo: [],
+const RB = { pid: null, bpm: 120, name: "", lanes: [], clips: [], info: {}, sel: new Set(), gaps: [], view: null, snap: 4, undo: [], redo: [],
   loop: null, clipboard: null, tray: "parts", samples: [], saving: Promise.resolve(), pos: 0 };
 const RB_HEAD = 190;
 const RB_PALETTE = ["#c4a2ff", "#ffd38a", "#6fe0ff", "#ff8fc8", "#b4e36b", "#ffb35c", "#7cf0b0"];
@@ -48,14 +48,16 @@ async function openRebuild() {
   rbBuild(); await rbTray();
 }
 // what the player needs besides the audio (called by P.load too)
-function rbSettings() { for (const l of RB.lanes) P.lane(`rb:${l.id}`, { gain_db: l.gain_db, mute: l.mute, solo: l.solo, eq_low: l.eq_low, eq_mid: l.eq_mid, eq_high: l.eq_high }); }
+const rbSetting = (l) => P.lane(`rb:${l.id}`, { gain_db: l.gain_db, mute: l.mute, solo: l.solo, eq_low: l.eq_low, eq_mid: l.eq_mid, eq_high: l.eq_high });
+function rbSettings() { RB.lanes.forEach(rbSetting); }
 
 // ---- changes: snapshot, change, save. Saves go one after another
 const rbShot = () => JSON.stringify({ lanes: RB.lanes, clips: RB.clips });
 function rbDone(before) {
   if (before) { if (before === rbShot()) return RB.saving; RB.undo.push(before); if (RB.undo.length > 60) RB.undo.shift(); RB.redo = []; }
+  RB.gaps = [];
   rbDraw(); rbPanel();
-  const pid = RB.pid, body = { name: RB.name, lanes: RB.lanes, clips: RB.clips.map(({ id, sid, lane, at, off, len }) => ({ id, sid, lane, at, off: off || 0, len: len ?? null })) };
+  const pid = RB.pid, body = { name: RB.name, lanes: RB.lanes, clips: RB.clips.map(({ id, sid, lane, at, off, len, rev }) => ({ id, sid, lane, at, off: off || 0, len: len ?? null, rev: !!rev })) };
   const text = JSON.stringify(body);
   RB.saving = RB.saving.then(async () => {
     await api("PUT", `/api/projects/${pid}/rebuild`, JSON.parse(text));
@@ -117,7 +119,41 @@ async function rbAddSample(sid, at, lane) {
 }
 
 // ---- editing what's selected
+// the empty stretches of a lane: before, between (not after) its blocks
+function rbGapsOf(lane) {
+  const out = []; let end = 0;
+  for (const c of RB.clips.filter((k) => k.lane === lane).sort((a, b) => a.at - b.at)) {
+    if (c.at - end > 0.005) out.push({ lane, a: end, b: c.at });
+    end = Math.max(end, rbTo(c));
+  }
+  return out;
+}
+// close the selected gaps: what follows on that lane moves up against the block before it (all: every lane moves along)
+function rbCloseGaps(all) {
+  const before = rbShot(), n = RB.gaps.length;
+  if (all) {
+    const g = { a: Math.max(...RB.gaps.map((x) => x.a)), b: Math.min(...RB.gaps.map((x) => x.b)) };
+    if (RB.clips.some((c) => c.at < g.b - 0.005 && rbTo(c) > g.a + 0.005)) return flash("Another lane is playing there. Delete without ⇧ closes it on this lane only.");
+    for (const c of RB.clips) if (c.at >= g.b - 0.005) c.at = Math.max(0, c.at - (g.b - g.a));
+  } else for (const g of [...RB.gaps].sort((x, y) => y.a - x.a)) for (const c of RB.clips) if (c.lane === g.lane && c.at >= g.b - 0.005) c.at = Math.max(0, c.at - (g.b - g.a));
+  rbDone(before);
+  flash(n > 1 && !all ? `${n} gaps closed` : "Gap closed");
+}
+// backwards, and forwards again: each block in place, just the part of it you hear
+function rbReverse() {
+  const s = rbSel(); if (!s.length) return flash("Select a block to reverse it");
+  const before = rbShot();
+  for (const c of s) {
+    const secs = RB.info[c.sid].secs, off = c.off || 0, len = rbLen(c);
+    let o = (secs - ((off + len) % secs)) % secs;
+    if (o < 1e-4 || secs - o < 1e-4) o = 0;
+    if (off || c.len != null) c.len = len;
+    c.off = o; c.rev = !c.rev;
+  }
+  rbDone(before);
+}
 function rbDelete(close) {
+  if (!RB.sel.size && RB.gaps.length) return rbCloseGaps(close);
   const s = rbSel(); if (!s.length) return;
   const before = rbShot(), a = Math.min(...s.map((c) => c.at)), b = Math.max(...s.map(rbTo));
   RB.clips = RB.clips.filter((c) => !RB.sel.has(c.id));
@@ -136,8 +172,8 @@ function rbCopies(list, at) {
 function rbDuplicate() {
   const s = rbSel(); if (!s.length) return;
   const before = rbShot(), a = Math.min(...s.map((c) => c.at)), b = Math.max(...s.map(rbTo));
-  const g = b - a > rbBar() * 0.9 ? rbBar() : rbBeat();
-  rbCopies(s, a + rbCeil(b - a, g)); rbDone(before);
+  const beat = Math.round((b - a) / rbBeat()) * rbBeat();              // right up against it (a hair off the beat goes on the beat)
+  rbCopies(s, a + (beat > 0 && Math.abs(beat - (b - a)) < 0.012 ? beat : b - a)); rbDone(before);
 }
 function rbCopy(cut) { const s = rbSel(); if (!s.length) return; RB.clipboard = s.map((c) => ({ ...c })); if (cut) rbDelete(); else flash(`${s.length} block${s.length > 1 ? "s" : ""} copied · ⌘V pastes at the playhead`); }
 function rbPaste() { if (!RB.clipboard) return; const before = rbShot(); rbCopies(RB.clipboard, rbSnap(P.now())); rbDone(before); }
@@ -210,7 +246,7 @@ function rbBuild() {
     if (q(".rbeq")) q(".rbeq").onclick = () => { const b = rbShot(); l.eq_low = l.eq_mid = l.eq_high = 0; rbBuild(); rbDone(b); };
     q(".rbx").onclick = () => { const b = rbShot(); RB.lanes = RB.lanes.filter((x) => x !== l); RB.clips = RB.clips.filter((c) => c.lane !== l.id); RB.sel = new Set(); rbBuild(); rbDone(b); flash(`${l.name} removed · ⌘Z brings it back`); };
     const g = q("input[type=range]"); let b0 = null;
-    g.oninput = () => { b0 = b0 || rbShot(); l.gain_db = +g.value; q("span").textContent = `${l.gain_db > 0 ? "+" : ""}${l.gain_db}`; rbSettings(); };
+    g.oninput = () => { b0 = b0 || rbShot(); l.gain_db = +g.value; q("span").textContent = `${l.gain_db > 0 ? "+" : ""}${l.gain_db}`; rbSetting(l); };
     g.onchange = () => { const b = b0; b0 = null; g.blur(); if (b) rbDone(b); };
     g.ondblclick = () => { const b = rbShot(); l.gain_db = 0; rbBuild(); rbDone(b); };
   });
@@ -242,6 +278,10 @@ function rbPaint() {
     const bw = (bar / (v1 - v0)) * w, every = bw >= 14 ? 1 : bw >= 5 ? 4 : 16;
     for (let b = Math.floor(v0 / bar); b * bar <= v1; b++) if (b % every === 0) { ctx.fillStyle = b % (every * 4) ? "rgba(255,255,255,.05)" : "rgba(255,255,255,.12)"; ctx.fillRect(Math.round(x(b * bar)), 0, 1, h); }
     if (RB.loop) { ctx.fillStyle = "rgba(255,122,46,.07)"; ctx.fillRect(x(RB.loop[0]), 0, x(RB.loop[1]) - x(RB.loop[0]), h); }
+    for (const g of RB.gaps) if (g.lane === l.id) {
+      ctx.fillStyle = "rgba(59,130,246,.22)"; ctx.fillRect(x(g.a), 1, x(g.b) - x(g.a), h - 2);
+      ctx.strokeStyle = "#6ea8ff"; ctx.lineWidth = 1; ctx.setLineDash([4, 3]); ctx.strokeRect(x(g.a) + 0.5, 1.5, Math.max(1, x(g.b) - x(g.a) - 1), h - 3); ctx.setLineDash([]);
+    }
     for (const c of RB.clips) if (c.lane === l.id) rbPaintClip(ctx, w, h, c, x, off ? "#5b5e64" : rbColor(l));
     if (RB.box) { const y = el.getBoundingClientRect(); if (y.bottom > RB.box.y0 && y.top < RB.box.y1) { ctx.fillStyle = "rgba(59,130,246,.18)"; ctx.fillRect(x(RB.box.t0), 0, x(RB.box.t1) - x(RB.box.t0), h); } }
   }
@@ -258,19 +298,23 @@ function rbPaintClip(ctx, w, h, c, x, color) {
   for (let p = Math.max(0, Math.floor(x0)); p < Math.min(w, x0 + W); p++) {
     const s = (c.off || 0) + (p - x0) * per, a = (Math.max(0, s) % i.secs) / i.secs, k = Math.max(1, Math.ceil((per / i.secs) * n));
     let m = 0;
-    for (let j = Math.floor(a * n); j < Math.min(n, Math.floor(a * n) + k); j++) m = Math.max(m, i.peak[j]);
+    for (let j = Math.floor(a * n); j < Math.min(n, Math.floor(a * n) + k); j++) m = Math.max(m, i.peak[c.rev ? n - 1 - j : j]);
     const amp = (m / 255) * half; if (amp > 0.3) ctx.fillRect(p, mid - amp, 1, amp * 2);
   }
   // where it goes around again
   for (let t = i.secs - (c.off || 0); t < len - 0.02; t += i.secs) { const q = x(c.at + t); ctx.fillStyle = "rgba(17,18,20,.55)"; ctx.fillRect(q, 1, 1, h - 2); ctx.fillRect(q - 3, 1, 7, 3); }
   ctx.save(); ctx.beginPath(); ctx.rect(x0, 0, W, strip); ctx.clip();
   ctx.fillStyle = "rgba(17,18,20,.92)"; ctx.font = "600 10.5px Inter, -apple-system, sans-serif";
-  ctx.fillText(i.part || shortName(i.name), Math.max(x0, 0) + 5, 12); ctx.restore();
+  ctx.fillText((c.rev ? "◀ " : "") + (i.part || shortName(i.name)), Math.max(x0, 0) + 5, 12); ctx.restore();
   if (sel) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.strokeRect(x0 + 1, 2, Math.max(1, W - 2), h - 4); }
 }
 function rbPanel() {
   const s = rbSel(), el = $("#rbSelInfo"), one = s.length === 1 ? RB.info[s[0].sid] : null;
   $("#rbSelBar").classList.toggle("none", !s.length);
+  if (!s.length && RB.gaps.length) {
+    const g = RB.gaps[0], n = (g.b - g.a) / rbBeat();
+    el.textContent = `${RB.gaps.length > 1 ? `${RB.gaps.length} gaps` : `Gap · ${rbPos(g.a)} · ${n >= 4 ? `${+(n / 4).toFixed(2)} bars` : `${+n.toFixed(2)} beats`}`} · Delete closes it, ⇧Delete moves every lane`; return;
+  }
   if (!s.length) { el.textContent = RB.clips.length ? "Click or drag around blocks to select them" : ""; return; }
   const a = Math.min(...s.map((c) => c.at)), b = Math.max(...s.map(rbTo)), beats = (b - a) / rbBeat();
   el.textContent = `${one ? shortName(one.name) : `${s.length} blocks`} · ${rbPos(a)} · ${beats >= 4 ? `${+(beats / 4).toFixed(2)} bar${beats === 4 ? "" : "s"}` : `${+beats.toFixed(2)} beats`}`;
@@ -343,8 +387,9 @@ $("#rbLanes").addEventListener("mousemove", (e) => { if (e.buttons) return; cons
 $("#rbLanes").addEventListener("mousedown", (e) => {
   if (e.button !== 0 || !e.target.closest(".canvaswrap, .rbdrop")) return;
   e.preventDefault(); if (document.activeElement) document.activeElement.blur();
-  const { t, c, edge } = rbHit(e), x0 = e.clientX, y0 = e.clientY, t0 = rbTimeAt(x0), before = rbShot();
+  const { l: onLane, t, c, edge } = rbHit(e), x0 = e.clientX, y0 = e.clientY, t0 = rbTimeAt(x0), before = rbShot();
   let moved = false;
+  if (RB.gaps.length) { RB.gaps = []; rbDraw(); rbPanel(); }
   if (!c) {                                            // empty: click puts the playhead there, a drag selects
     const keep = e.shiftKey ? [...RB.sel] : [];
     return rbDragging((ev) => {
@@ -352,9 +397,11 @@ $("#rbLanes").addEventListener("mousedown", (e) => {
       moved = true;
       const t1 = rbTimeAt(ev.clientX), B = (RB.box = { t0: Math.max(0, Math.min(t0, t1)), t1: Math.max(t0, t1), y0: Math.min(y0, ev.clientY), y1: Math.max(y0, ev.clientY) });
       const lanes = new Set($$("#rbLanes .rblane").filter((l) => { const r = l.getBoundingClientRect(); return r.bottom > B.y0 && r.top < B.y1; }).map((l) => l.dataset.id));
+      const under = (k) => k.a < B.t1 && k.b > B.t0;
       RB.sel = new Set(keep.concat(RB.clips.filter((k) => lanes.has(k.lane) && k.at < B.t1 && rbTo(k) > B.t0).map((k) => k.id)));
+      RB.gaps = RB.sel.size ? [] : [...lanes].flatMap((id) => rbGapsOf(id).filter(under));     // only empty space: the gaps
       rbDraw(); rbPanel();
-    }, () => { RB.box = null; if (!moved) { RB.sel = new Set(keep); RB.pos = Math.max(0, rbSnap(t0)); P.seek(RB.pos).catch(() => {}); } rbDraw(); rbPanel(); });
+    }, () => { RB.box = null; if (!moved) { RB.sel = new Set(keep); if (onLane && !keep.length) RB.gaps = rbGapsOf(onLane.id).filter((g) => t0 >= g.a && t0 < g.b); RB.pos = Math.max(0, rbSnap(t0)); P.seek(RB.pos).catch(() => {}); } rbDraw(); rbPanel(); });
   }
   if (edge) {
     RB.sel = new Set([c.id]); rbDraw(); rbPanel();
@@ -379,10 +426,15 @@ $("#rbLanes").addEventListener("mousedown", (e) => {
       if (e.altKey) { const src = rbSel(), made = rbCopies(src, Math.min(...src.map((k) => k.at))); lead = made[src.indexOf(c)] || made[0]; }
       group = rbSel(); starts = new Map(group.map((k) => [k.id, { at: k.at, i: RB.lanes.findIndex((l) => l.id === k.lane) }]));
     }
-    const s = starts.get(lead.id), d = Math.max(-Math.min(...[...starts.values()].map((v) => v.at)), rbSnap(s.at + rbTimeAt(ev.clientX) - t) - s.at);
+    const s = starts.get(lead.id);
     const over = rbLaneAt(ev.clientY), is = [...starts.values()].map((v) => v.i);
     let dl = over ? RB.lanes.indexOf(over) - s.i : 0;
     dl = Math.max(-Math.min(...is), Math.min(RB.lanes.length - 1 - Math.max(...is), dl));
+    // onto the grid, or up against a neighbour when that's within a few pixels
+    const want = s.at + rbTimeAt(ev.clientX) - t, [va, vb] = rbView(), near = (9 / $("#rbRuler").clientWidth) * (vb - va), len = rbLen(lead);
+    let to = rbSnap(want), best = RB.snap ? near : 0;
+    for (const k of RB.clips) if (k.lane === RB.lanes[s.i + dl].id && !starts.has(k.id)) for (const q of [rbTo(k), k.at - len]) if (Math.abs(q - want) < best) { best = Math.abs(q - want); to = q; }
+    const d = Math.max(-Math.min(...[...starts.values()].map((v) => v.at)), to - s.at);
     for (const k of group) { const v = starts.get(k.id); k.at = v.at + d; k.lane = RB.lanes[v.i + dl].id; }
     $("#rbDrop").classList.toggle("over", group.length === 1 && !over && ev.clientY > $("#rbDrop").getBoundingClientRect().top);
     rbDraw(); rbPanel();
@@ -438,7 +490,7 @@ function rbKey(e) {
   const mod = e.metaKey || e.ctrlKey, go = (f) => { e.preventDefault(); f(); };
   if (e.code === "Space") return go(() => rbPlay().catch(alertErr));
   if (mod && e.code === "KeyZ") return go(() => (e.shiftKey ? rbStep(RB.redo, RB.undo) : rbStep(RB.undo, RB.redo)));
-  if (mod && e.code === "KeyA") return go(() => { RB.sel = new Set(RB.clips.map((c) => c.id)); rbDraw(); rbPanel(); });
+  if (mod && e.code === "KeyA") return go(() => { RB.gaps = []; RB.sel = new Set(RB.clips.map((c) => c.id)); rbDraw(); rbPanel(); });
   if (mod && e.code === "KeyC") return go(() => rbCopy());
   if (mod && e.code === "KeyX") return go(() => rbCopy(true));
   if (mod && e.code === "KeyV") return go(rbPaste);
@@ -446,9 +498,10 @@ function rbKey(e) {
   if (mod) return;
   if (e.code === "Delete" || e.code === "Backspace") return go(() => rbDelete(e.shiftKey));
   if (e.code === "KeyS") return go(rbSplit);
+  if (e.code === "KeyR") return go(rbReverse);
   if (e.code === "KeyL") return go(() => rbLoopToggle().catch(alertErr));
   if (e.code === "ArrowLeft" || e.code === "ArrowRight") return go(() => rbNudge(e.code === "ArrowRight" ? 1 : -1));
-  if (e.code === "Escape") { if (RB.sel.size) RB.sel = new Set(); else if (RB.loop) rbSetLoop(null); rbDraw(); rbPanel(); }
+  if (e.code === "Escape") { if (RB.gaps.length) RB.gaps = []; else if (RB.sel.size) RB.sel = new Set(); else if (RB.loop) rbSetLoop(null); rbDraw(); rbPanel(); }
 }
 $("#rbPlay").onclick = () => rbPlay().catch(alertErr);
 $("#rbHome").onclick = () => { RB.pos = 0; P.seek(0).catch(() => {}); if (RB.view) { const [a, b] = rbView(); RB.view = [0, b - a]; rbDraw(); } };
@@ -457,7 +510,7 @@ $("#rbUndo").onclick = () => rbStep(RB.undo, RB.redo);
 $("#rbRedo").onclick = () => rbStep(RB.redo, RB.undo);
 $("#rbSnap").onchange = (e) => { RB.snap = +e.target.value; e.target.blur(); };
 $("#rbIn").onclick = () => rbZoom(0.6); $("#rbOut").onclick = () => rbZoom(1.7); $("#rbFit").onclick = () => { RB.view = null; rbDraw(); };
-$("#rbDup").onclick = rbDuplicate; $("#rbCut").onclick = rbSplit; $("#rbDel").onclick = (e) => rbDelete(e.shiftKey);
+$("#rbDup").onclick = rbDuplicate; $("#rbRev").onclick = rbReverse; $("#rbCut").onclick = rbSplit; $("#rbDel").onclick = (e) => rbDelete(e.shiftKey);
 $("#rbClose").onclick = () => rbDelete(true);
 $("#rbToSamp").onclick = async () => { const c = rbSel()[0]; if (!c) return; try { await api("POST", `/api/projects/${S.project.id}/rebuild/keep/${c.sid}`); await openSampler(c.sid); } catch (e) { alertErr(e); } };
 $$("#rbTabs button").forEach((b) => (b.onclick = () => { RB.tray = b.dataset.t; rbTray().catch(alertErr); }));

@@ -123,7 +123,22 @@ const P = {
     const st = await api("POST", "/api/player", { pos: this.pos });
     this.p0 = st.pos; this.t0 = performance.now();
   },
-  lane(name, settings) { if (!this.fallback) api("POST", "/api/player", { lane: name, settings }); },
+  // a dragged slider sends a stream of these: one request at a time, always with the latest value
+  laneNext: new Map(), laneBusy: false,
+  lane(name, settings) {
+    if (this.fallback) return;
+    this.laneNext.set(name, { ...this.laneNext.get(name), ...settings });
+    if (this.laneBusy) return;
+    this.laneBusy = true;
+    (async () => {
+      while (this.laneNext.size) {
+        const [n, s] = this.laneNext.entries().next().value;
+        this.laneNext.delete(n);
+        await api("POST", "/api/player", { lane: n, settings: s }).catch(() => {});
+      }
+      this.laneBusy = false;
+    })();
+  },
   click(on) { if (!this.fallback) api("POST", "/api/player", { click: on }); },
   async sync() {
     if (this.fallback || !this.playing) return;

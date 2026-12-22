@@ -174,3 +174,24 @@ def test_cloud_gpu_choice_redeploys(monkeypatch):
     v = cloudsep.code_version()
     monkeypatch.setattr(cloudsep, "GPU", "L40S")
     assert cloudsep.code_version() != v
+
+
+def test_instruments_never_split_on_this_mac(song, monkeypatch, tmp_path):
+    from fastapi import HTTPException
+    from razormatic import cloudsep, instsep, server, settings, stems
+    monkeypatch.setattr(settings, "PATH", tmp_path / "settings.json")
+    settings.PATH.write_text('{"instruments_on": "mac"}')        # an old "This Mac" choice changes nothing
+    monkeypatch.setattr(cloudsep, "available", lambda: (False, "not signed in"))
+
+    def local(*a, **k):
+        raise AssertionError("ran on the Mac")
+    monkeypatch.setattr(instsep, "run", local)
+    monkeypatch.setattr(instsep, "_run", local)
+    with pytest.raises(HTTPException, match="cloud GPU"):
+        server.process(song, {"stems": "inst"})                   # refused before the warp starts
+    p = proj.Project.get(song)
+    p.meta["out"]["stems"].append("other")
+    with pytest.raises(RuntimeError, match="not signed in"):
+        p.split_deeper("other")
+    with pytest.raises(RuntimeError, match="not signed in"):
+        stems._separate(p.path("warped.wav"), tmp_path / "o", quality="inst")

@@ -832,7 +832,6 @@ def test_instrument_split_on_the_cloud(tmp_path, monkeypatch):
     import soundfile as sf
     from razormatic import cloudsep, instsep, settings
     monkeypatch.setattr(settings, "PATH", tmp_path / "settings.json")
-    settings.update(instruments_on="cloud")
     assert {k: v for k, v in instsep.SHA256.items() if k in cloudsep.WEIGHTS} == cloudsep.WEIGHTS
     sr = 44100
     t = np.arange(sr * 2) / sr
@@ -857,14 +856,13 @@ def test_instrument_split_on_the_cloud(tmp_path, monkeypatch):
     monkeypatch.setattr(cloudsep, "available", lambda: (True, ""))
     monkeypatch.setattr(cloudsep, "_function", lambda progress: FakeGPU())
     seen = []
-    files = instsep.run(tmp_path / "in.wav", tmp_path / "out", lambda p, m: seen.append(m))
+    from razormatic import stems                 # the way the app asks for it: straight to the cloud
+    files = stems._separate(tmp_path / "in.wav", tmp_path / "out", lambda p, m: seen.append(m), "inst")
     assert sent == {"n": len(mix), "sr": sr, "size": instsep.size()}
     assert set(files) == {"horns", "bass"}                       # silent strings dropped, nothing left over
     assert any("3 of 3" in m for m in seen)
     y, _ = sf.read(files["horns"])
     assert np.max(np.abs(y[:, 0] - horn)) < 1e-4                 # 24-bit round trip
-    settings.update(instruments_on="mac")
-    assert settings.get("instruments_on") == "mac"
 
 
 def test_cloud_gpu_code_runs_and_reports_errors(tmp_path):

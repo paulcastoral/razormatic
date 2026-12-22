@@ -15,26 +15,17 @@ uv run razormatic                # opens in its own window (--browser for a tab)
 
 The first run takes a few minutes. uv installs Python 3.12, PyTorch, Beat This!
 and Demucs, and the first analysis and stem split each download a model (~80 MB
-each). After that, everything works offline.
+each). After that, everything works offline except the optional Instruments split.
 
 **Instruments (12-stem split, optional).** The Grid tab's **Instruments** option, and **⇣** on
 the Other lane, use Meta's [DeFormer](https://github.com/facebookresearch/DeFormer) to split a
 song into piano, keys, guitar, acoustic, horns & wind, strings, mallets and more (CC-BY-NC 4.0,
-non-commercial). The first split downloads the weights (184 MB) into `~/Razormatic/models`. No
-sign-in is needed: Meta lifted the access gate, and an exact copy is the fallback if it returns.
-Either way the file is checked against Meta's SHA-256 before use.
-
-It's slow: Meta built it for data-center GPUs. Expect something like 15–30 minutes a song on an
-M2 (a time-left estimate shows while it runs). It's best kept for the songs where you want the
-horns or strings on their own. `RAZORMATIC_DEFORMER=m` uses the bigger model (a little cleaner,
-about 3x slower).
-
-**Run on: Cloud GPU.** In the Grid tab, under STEMS, switch **Run on** to **Cloud GPU** and the
-split runs on a rented GPU (Modal, an H100): a whole song in a few minutes for cents, and
-the Mac stays free. It uses your Modal sign-in (`uv run modal setup` if it says you aren't). The
-first cloud split sets up Razormatic's app on Modal, which takes a few minutes once.
-`RAZORMATIC_MODAL_GPU` picks another GPU (L40S is about half the price, a bit slower). Split deeper on Other follows the
-same switch.
+non-commercial). It only runs on a rented GPU (Modal, an H100), never on the Mac, where it was slow
+and took over the machine. A whole song takes a few minutes and costs cents. It uses your Modal
+sign-in (`uv run modal setup` if Razormatic says you aren't signed in). The first split, and the
+first after some updates, sets up Razormatic's app on Modal, which takes a few minutes.
+`RAZORMATIC_MODAL_GPU` picks another GPU (L40S is about half the price, a bit slower), and
+`RAZORMATIC_DEFORMER=m` uses the bigger model (a little cleaner, slower).
 
 ## Library
 

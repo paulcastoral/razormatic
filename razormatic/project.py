@@ -1147,8 +1147,8 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin):
         if not kind or lane not in out.get("stems", []):
             raise ValueError(f"The {lane} lane can't be split deeper")
         if kind == "inst":      # the "other" stem into instruments; drums / bass / vocals here would only be bleed
-            from . import instsep
-            files = instsep.run(self.path("stems", f"{lane}.wav"), self.path("stems", lane), progress,
+            from . import cloudsep          # cloud GPU only, like the full Instruments split
+            files = cloudsep.run(self.path("stems", f"{lane}.wav"), self.path("stems", lane), progress,
                                 drop=("drums", "bass", "vocals"))
             if "other" in files:     # what no instrument caught: "other.rest"
                 files["rest"] = files.pop("other").rename(self.path("stems", lane, "rest.wav"))

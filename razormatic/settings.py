@@ -8,7 +8,6 @@ from pathlib import Path
 
 PATH = Path.home() / "Razormatic" / "settings.json"
 DEFAULTS = {
-    "instruments_on": "mac",       # where the 12-instrument split runs: "mac" or "cloud" (Modal)
     "cloud_deployed": None,        # fingerprint of the cloudsep.py last deployed to Modal
 }
 _lock = threading.Lock()

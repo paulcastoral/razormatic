@@ -71,9 +71,8 @@ def get(pid: str) -> Project:
 # ------------------------------------------------------------------ api
 @app.get("/api/status")
 def status():
-    from . import instsep
     return {"rubberband": have_rubberband(), "demucs": stems_mod.available(), "deeper": deepsep.available(),
-            "instruments": instsep.available() or _cloud_on(), "labeler": labeler.available(),
+            "instruments": True, "labeler": labeler.available(),
             "structure": _structure_ok(),
             "player": player().status()}
 
@@ -152,6 +151,8 @@ def warp_preview(pid: str, body: dict):
 def process(pid: str, body: dict | None = None):
     p = get(pid)
     do_stems = (body or {}).get("stems", True)
+    if do_stems == "inst":
+        _need_cloud()
     return {"job": job(lambda progress: p.run_process(do_stems, progress) or p.id)}
 
 
@@ -321,9 +322,12 @@ def _structure_ok() -> bool:
     return structure.available()
 
 
-def _cloud_on() -> bool:
-    from . import settings
-    return settings.get("instruments_on") == "cloud"
+def _need_cloud():
+    """The instrument split only runs on the cloud GPU: say so before any work if Modal isn't signed in."""
+    from . import cloudsep
+    ok, why = cloudsep.available()
+    if not ok:
+        raise HTTPException(400, f"The Instruments split runs on a cloud GPU. {why}")
 
 
 @app.get("/api/settings")
@@ -331,15 +335,6 @@ def get_settings():
     from . import cloudsep, settings
     ok, why = cloudsep.available()
     return {**settings.load(), "cloud_ready": ok, "cloud_why": why, "cloud_gpu": cloudsep.GPU}
-
-
-@app.patch("/api/settings")
-def set_settings(body: dict):
-    from . import settings
-    if body.get("instruments_on") not in (None, "mac", "cloud"):
-        raise HTTPException(400, "instruments_on is mac or cloud")
-    settings.update(**body)
-    return get_settings()
 
 
 @app.get("/api/library/vocab")

@@ -1018,7 +1018,7 @@ function selectLane(n) {
     </div>
     <div class="col dim"><span class="k">LANE</span>${st.solo ? "solo" : st.mute ? "muted" : "playing"} · ${st.gain_db > 0 ? "+" : ""}${st.gain_db} dB
       <a href="/api/projects/${S.project.id}/file/${n === "mix" ? "warped.wav" : `stems/${n.replace(".", "/")}.wav`}" download>${n === "mix" ? "warped.wav" : `${n}.wav`}</a></div>
-    ${DEEPER[n] ? `<div class="col"><span class="k">SPLIT DEEPER</span><button class="btn" id="dDeeper" title="Runs a second model on this stem. The model downloads once (a few hundred MB).">⇣ Split into ${DEEPER[n]}</button><span class="dim tiny">a minute or two per song on the M2</span></div>` : ""}
+    ${DEEPER[n] ? `<div class="col"><span class="k">SPLIT DEEPER</span><button class="btn" id="dDeeper" title="${n === "other" ? "Runs on a cloud GPU (Modal), never on this Mac" : "Runs a second model on this stem. The model downloads once (a few hundred MB)."}">⇣ Split into ${DEEPER[n]}</button><span class="dim tiny">${n === "other" ? "on a cloud GPU · a few minutes, a few cents" : "a minute or two per song on the M2"}</span></div>` : ""}
     ${parent ? `<div class="col"><span class="k">SPLIT FROM ${parent.toUpperCase()}</span><button class="btn" id="dJoin">⇡ Join back into ${parent}</button></div>` : ""}`;
   if ($("#dDeeper")) $("#dDeeper").onclick = () => splitDeeper(n).catch(alertErr);
   if ($("#dJoin")) $("#dJoin").onclick = () => joinDeeper(parent).catch(alertErr);
@@ -3846,24 +3846,15 @@ document.addEventListener("click", (e) => { if (!e.target.closest(".outwrap")) $
 refreshOutput();
 setInterval(refreshOutput, 4000);     // headphones in / out: the name follows
 
-// ------------------------------------------------------------ where the instrument split runs
-async function loadInstWhere() {
+// ------------------------------------------------------------ the instrument split: cloud GPU only
+async function loadCloud() {
   try {
-    const st = await api("GET", "/api/settings");
-    $$("#instOn button").forEach((b) => b.classList.toggle("on", b.dataset.on === st.instruments_on));
-    const why = $("#instWhy");
-    if (st.instruments_on === "cloud") {
-      why.textContent = st.cloud_ready ? `Modal ${st.cloud_gpu} · a few cents a song` : st.cloud_why;
-      why.classList.toggle("err", !st.cloud_ready);
-    } else { why.textContent = "free, slow on long songs"; why.classList.remove("err"); }
-    return st;
-  } catch (e) { return null; }
+    const st = await api("GET", "/api/settings"), why = $("#instWhy");
+    why.textContent = st.cloud_ready ? `Instruments runs on a cloud GPU (Modal ${st.cloud_gpu}) · a few minutes, a few cents` : `Instruments needs a cloud GPU. ${st.cloud_why}`;
+    why.classList.toggle("err", !st.cloud_ready);
+  } catch (e) { /* the split itself says what's wrong */ }
 }
-$$("#instOn button").forEach((b) => (b.onclick = async () => {
-  await api("PATCH", "/api/settings", { instruments_on: b.dataset.on }).catch(alertErr);
-  await loadInstWhere();
-}));
-loadInstWhere();
+loadCloud();
 
 $("#sGenKit").onclick = async () => {
   try {

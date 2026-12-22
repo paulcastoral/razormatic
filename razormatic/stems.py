@@ -32,8 +32,8 @@ def available() -> bool:
 def _separate(wav: Path, out_dir: Path, progress=lambda p, m: None, quality: str = "fast") -> dict[str, Path]:
     """Split `wav` into stem WAVs (drums / bass / vocals / other, plus guitar / piano for "six") in `out_dir`."""
     if quality == "inst":
-        from . import instsep
-        return instsep.run(wav, out_dir, progress)
+        from . import cloudsep               # only ever on the cloud GPU: it's too heavy for the Mac
+        return cloudsep.run(wav, out_dir, progress)
     model, label = QUALITY.get(quality, QUALITY["fast"])
     out_dir.mkdir(parents=True, exist_ok=True)
     bag = 4 if quality == "clean" else 1      # the fine-tuned model runs four passes, one per stem

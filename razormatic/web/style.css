@@ -375,7 +375,7 @@ input.big:hover,input.big:focus{border-color:var(--line2)}
 #samp .padgrid{grid-template-columns:repeat(4,1fr)}
 #samp .padgrid > *{aspect-ratio:1}
 .hFilt{display:flex;gap:2px}
-.hFilt button{flex:1;border:1px solid var(--line);background:var(--panel);color:#9a9da4;font-size:11px;padding:3px 0;border-radius:5px;cursor:pointer}
+.hFilt button{flex:1 1 auto;border:1px solid var(--line);background:var(--panel);color:#9a9da4;font-size:10.5px;padding:3px 2px;border-radius:5px;cursor:pointer}
 .hFilt button.on{border-color:var(--accent);color:var(--ink)}
 .hItems{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:3px}
 .hItems .hgrp{font-size:10px;letter-spacing:.08em;color:#9a9da4;margin:6px 0 1px}
@@ -612,3 +612,4 @@ input.big::-webkit-inner-spin-button,input.big::-webkit-outer-spin-button{-webki
 .rbchip .rbadd:hover{border-color:var(--accent);color:var(--accent)}
 #rebuild .mbar>.spacer{flex:1 1 12px}
 #rebuild .mbar{gap:8px}
+.hItems .hnote{font-size:11px;line-height:1.45;color:var(--dim);padding:6px}

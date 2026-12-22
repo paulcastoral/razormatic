@@ -21,6 +21,7 @@ from . import sampler as smp
 from . import steps as steps_mod
 from . import deepsep
 from . import harvest as harvest_mod
+from . import riffs as riffs_mod
 from . import labeler, library, sorter
 from . import pads as pads_mod
 from . import sections as sections_mod
@@ -1110,7 +1111,7 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin, RebuildMixin):
         return out
 
     def harvest(self, progress=lambda p, m: None) -> dict:
-        """Scan the song for clean drum hits, loops and breaks, and vocal phrases."""
+        """Scan the song for clean drum hits, loops and breaks, bass / guitar / keys riffs and notes, and vocal phrases."""
         o = self.meta["out"]
         files = self.lane_files()
         progress(0.05, "Reading the stems")
@@ -1121,7 +1122,7 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin, RebuildMixin):
         others = sum(rest) if rest else None
         progress(0.25, "Finding clean drum hits")
         hits = harvest_mod.find_hits(hit_lanes, others, o["bpm"], o["bar1"]) if hit_lanes else []
-        progress(0.6, "Finding loops and breaks")
+        progress(0.4, "Finding loops and breaks")
         self.sections()
         loop_lanes = {"mix": None}
         if "drums" in files:
@@ -1137,11 +1138,18 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin, RebuildMixin):
                 if l["lane"] == "drums":
                     l["lane"] = "mix"
                     l["label"] = l["label"].replace("Drum loop", "Groove").replace("Break", "Break (mix)")
-        progress(0.85, "Finding vocal phrases")
+        progress(0.5, "Finding riffs")
+        band = {n: x for n, x in loop_lanes.items() if x is not None}
+        tuned = {n: x for n, x in band.items() if n.split(".")[0] not in ("drums", "vocals") and n.split(".")[-1] != "fx"}
+        names = {n: "Melodic" if n.split(".")[-1] in ("other", "rest") else self.lane_label(n) for n in tuned}
+        riffs = riffs_mod.find(tuned, names, band, self.section_blocks(), o["bpm"], o["bar1"],
+                               progress=lambda p, m: progress(0.5 + 0.4 * p, m))
+        mixed = "other" in tuned and len(tuned) <= 2              # guitar, keys and the rest share one stem
+        progress(0.9, "Finding vocal phrases")
         vlane = "vocals" if "vocals" in files else "vocals.lead" if "vocals.lead" in files else None
         vocals = harvest_mod.find_vocals(self.lane_array(vlane) if vlane else None, vlane or "", o["bpm"], o["bar1"])
         progress(1.0, "Done")
-        return json.loads(json.dumps({"hits": hits, "loops": loops, "vocals": vocals}, default=float))
+        return json.loads(json.dumps({"hits": hits, "loops": loops, "riffs": riffs, "vocals": vocals, "mixed": mixed}, default=float))
 
     def split_deeper(self, lane: str, progress=lambda p, m: None) -> list[str]:
         """Split a stem lane into parts (drums -> kick / snare / ..., vocals -> lead / backing)."""

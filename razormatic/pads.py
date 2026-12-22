@@ -99,6 +99,8 @@ def _classify(s: dict, x: np.ndarray, sr: int, beat: float) -> tuple[str, str]:
                 return "vocal_shot", "name"
             if role in ("kick", "snare", "clap", "hat_closed", "hat_open", "perc", "tom") and long and looped:
                 return "loop", "name + loop"
+            if role in ("bass", "chord", "melodic") and long and looped:
+                return "loop", "name + loop"          # a bass line going round is a loop, not a note to play
             return role, "name"
     if looped or (long and lane in ("drums", "mix", "other") and not lane.startswith("drums.")):
         return ("vocal" if lane.startswith("vocals") else "loop"), "loop"

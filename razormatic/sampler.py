@@ -161,6 +161,25 @@ def free_pyin() -> None:
             log.warning("pitch detection may interrupt playback: %s", e)
 
 
+def low_pitch(y22: np.ndarray) -> float | None:
+    """MIDI note of a steady low note (a bass note from B0 up), or None. pYIN's window is too short
+    to be sure below about 50 Hz; this one is twice as long and wants the note to hold still."""
+    import librosa
+    if len(y22) < 3400:
+        return None
+    spec = np.abs(np.fft.rfft(y22 * np.hanning(len(y22)))) ** 2
+    f = np.fft.rfftfreq(len(y22), 1 / 22050)
+    if spec[f < 400].sum() < 0.6 * spec.sum():
+        return None
+    f0 = librosa.yin(np.pad(y22, (0, max(0, 4096 - len(y22)))), fmin=29, fmax=260, sr=22050, frame_length=4096, hop_length=256, center=False)
+    n = max(1, (len(y22) - 3000) // 256)                       # windows that are mostly sound
+    midi = librosa.hz_to_midi(f0[:n])
+    if len(midi) < 3 or np.percentile(midi, 80) - np.percentile(midi, 20) > 0.6:
+        return None
+    m = float(np.median(midi))
+    return m if m < 55 else None
+
+
 def detect_pitch(data: np.ndarray, sr: int = SR) -> dict | None:
     """Rough root note of a sample, for snap-to-key. None if it's unpitched (drums).
     aubio's pitch tracker first (fast, and it says how sure it is); librosa's pYIN otherwise."""
@@ -181,8 +200,9 @@ def detect_pitch(data: np.ndarray, sr: int = SR) -> dict | None:
         f0 = f0[voiced & (prob > 0.5)] if voiced is not None else np.array([])
     except Exception:
         f0 = np.array([])
-    if len(f0) >= 3:
-        midi = float(np.median(librosa.hz_to_midi(f0)))
+    low = low_pitch(y22) if len(f0) < 3 else None
+    if len(f0) >= 3 or low is not None:
+        midi = low if low is not None else float(np.median(librosa.hz_to_midi(f0)))
         conf = "clear"
     else:
         # fall back to the strongest chroma bin; mark it as a guess

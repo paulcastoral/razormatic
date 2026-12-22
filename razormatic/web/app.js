@@ -3438,10 +3438,11 @@ $("#sCtxWrap").addEventListener("mousedown", (e) => {
 
 // ------------------------------------------------------------ sampler: harvest
 const HV = { items: null, kept: new Set(), filt: "all", hover: null, on: null };
-const HV_COL = { hit: "#ff6b5a", loop: "#3b82f6", vocal: "#c08cff" };
-const HV_HEAD = { hit: "DRUM HITS", loop: "LOOPS & BREAKS", vocal: "VOCAL PHRASES" };
-const hvKey = (it) => (it.strip ? `${it.lane}@${it.t0}-${it.t1}` : `${it.lane}@${it.t0}`);
-function hvAll() { return HV.items ? [...HV.items.hits, ...HV.items.loops, ...HV.items.vocals] : []; }
+const HV_COL = { hit: "#ff6b5a", loop: "#3b82f6", bass: "#6fe0ff", melody: "#7cf0b0", vocal: "#c08cff" };
+const HV_HEAD = { hit: "DRUM HITS", loop: "LOOPS & BREAKS", bass: "BASS", melody: "GUITAR, KEYS & MORE", vocal: "VOCAL PHRASES" };
+const hvKey = (it) => `${it.lane}@${it.t0}-${it.t1}`;
+const hvLoops = (it) => it.kind === "loop" || !!it.loop;
+function hvAll() { return HV.items ? [...HV.items.hits, ...HV.items.loops, ...HV.items.riffs, ...HV.items.vocals] : []; }
 function hvShown() { return hvAll().filter((it) => HV.filt === "all" || it.kind === HV.filt); }
 // hear a stretch of a lane (a harvest find, a bar of the source strip); loops repeat until stopped
 const AU = { it: null, t0: 0, loop: false, audio: null };
@@ -3491,16 +3492,17 @@ function renderHarvest() {
   $("#hKeepBest").disabled = !HV.items;
   if (!HV.items) return;
   const shown = hvShown();
-  if (!shown.length) { box.innerHTML = `<span class="dim">Nothing of that kind found in this song${HV.filt === "vocal" ? " (no vocal stem?)" : ""}.</span>`; return; }
+  if (!shown.length) { box.innerHTML = `<span class="dim">Nothing of that kind found in this song${({ vocal: " (no vocal stem?)", bass: " (no bass stem?)", melody: " (it needs stems)" })[HV.filt] || ""}.</span>`; return; }
   let html = "", last = null;
   for (const it of shown) {
     if (it.kind !== last) { html += `<div class="hgrp">${HV_HEAD[it.kind]}</div>`; last = it.kind; }
     const k = hvKey(it), kept = HV.kept.has(k);
-    html += `<div class="hItem${kept ? " kept" : ""}${HV.on === k ? " on" : ""}" data-k="${esc(k)}" title="${esc(laneLabelOf(it.lane))}${it.at ? ` · bar ${it.at}` : ""} · ${it.t0.toFixed(2)}–${it.t1.toFixed(2)} s${it.kind === "hit" ? ` · ${it.score} dB clear of what's around it` : ""}">
+    html += `<div class="hItem${kept ? " kept" : ""}${HV.on === k ? " on" : ""}" data-k="${esc(k)}" title="${esc(laneLabelOf(it.lane))}${it.at ? ` · bar ${it.at}` : ""} · ${it.t0.toFixed(2)}–${it.t1.toFixed(2)} s${it.kind === "hit" ? ` · ${it.score} dB clear of what's around it` : it.times > 1 ? ` · played ${it.times} times in the song` : ""}">
       <i class="hrole" style="background:${HV_COL[it.kind]}"></i><span class="hlab">${esc(it.label)}</span>
       <button class="btn mini hplay" data-play="1" title="Preview: play / stop">${AU.it && hvKey(AU.it) === k ? "■" : "▶"}</button>
       <button class="btn mini" data-keep="1">${kept ? "kept" : "Keep"}</button></div>`;
   }
+  if (HV.items.mixed && (HV.filt === "all" || HV.filt === "melody")) html += `<div class="hnote">Guitar and keys share one stem in this song. Split it into instruments (↓ split on Other, in Arrange) and scan again to get them one by one.</div>`;
   box.innerHTML = html;
   const find = (k) => hvAll().find((it) => hvKey(it) === k);
   $$("#hItems .hItem").forEach((el) => {
@@ -3523,7 +3525,7 @@ async function scanHarvest() {
   HV.items = await runJob(job, "Harvesting the song");
   HV.kept = new Set();
   const n = hvAll().length;
-  $("#sKitMsg").textContent = n ? `Found ${HV.items.hits.length} hits, ${HV.items.loops.length} loops, ${HV.items.vocals.length} vocal phrases` : "Nothing clear enough to suggest";
+  $("#sKitMsg").textContent = n ? `Found ${HV.items.hits.length} hits, ${HV.items.loops.length} loops, ${HV.items.riffs.length} riffs & notes, ${HV.items.vocals.length} vocal phrases` : "Nothing clear enough to suggest";
   renderHarvest(); drawCtx();
 }
 // keep: grab each as a sample (named for what it is), then show the last one
@@ -3532,10 +3534,10 @@ async function keepHarvest(list) {
   for (const it of list) {
     const k = hvKey(it);
     if (HV.kept.has(k) && !it.strip) continue;
-    const name = it.label.split(" · ").slice(0, it.kind === "loop" ? 2 : 1).join(" ");
+    const name = it.label.split(" · ").slice(0, hvLoops(it) ? 2 : 1).join(" ");
     const res = await api("POST", `/api/projects/${S.project.id}/samples`, { lane: it.lane, t0: it.t0, t1: it.t1, name });
     HV.kept.add(k); last = res.sample;
-    if (it.kind === "loop") {   // loops keep their loop flag, so they play and export seamless
+    if (hvLoops(it)) {          // loops keep their loop flag, so they play and export seamless
       await api("PATCH", `/api/projects/${S.project.id}/samples/${res.sample.id}`, { params: Object.assign({}, res.sample.params, { loop: true }) });
     }
     SM.list.unshift(res.sample);
@@ -3551,6 +3553,10 @@ async function keepBest() {
   for (const h of HV.items.hits) if (!seen.has(h.role)) { seen.add(h.role); pick.push(h); }
   const loop = HV.items.loops.find((l) => l.lane !== "mix") || HV.items.loops[0];
   if (loop) pick.push(loop);
+  for (const kind of ["bass", "melody"]) for (const l of [true, false]) {      // a line and a note of each
+    const r = HV.items.riffs.filter((x) => x.kind === kind && x.loop === l).sort((a, b) => b.score - a.score)[0];
+    if (r) pick.push(r);
+  }
   const voc = [...HV.items.vocals].sort((a, b) => b.score - a.score)[0];
   if (voc) pick.push(voc);
   if (!pick.length) return;
@@ -3942,10 +3948,10 @@ async function previewHarvest(it) {
   $("#hPrevName").textContent = it.label.split(" · ")[0];
   const beats = (it.t1 - it.t0) / (60 / S.project.out.bpm);
   $("#hPrevInfo").textContent = [laneLabelOf(it.lane), ...it.label.split(" · ").slice(1),
-    beats >= 1 ? `${+beats.toFixed(2)} beats` : `${Math.round((it.t1 - it.t0) * 1000)} ms`, it.kind === "loop" ? "loops" : ""].filter(Boolean).join(" · ");
+    beats >= 1 ? `${+beats.toFixed(2)} beats` : `${Math.round((it.t1 - it.t0) * 1000)} ms`, hvLoops(it) ? "loops" : ""].filter(Boolean).join(" · ");
   if ($("#sSel")) $("#sSel").style.display = "none";
   drawSampleWave(); drawCtx();
-  await audition(it, it.kind === "loop");
+  await audition(it, hvLoops(it));
 }
 function drawHarvestPreview() {
   const it = HV.prev, wrap = $("#sWrap");
@@ -3991,7 +3997,7 @@ function endPreview(quiet) {
 $("#hPrevPlay").onclick = () => {
   const it = HV.sub || HV.prev;
   if (!it) return;
-  if (AU.it === it) stopAudition(); else audition(it, it.kind === "loop").catch(alertErr);
+  if (AU.it === it) stopAudition(); else audition(it, hvLoops(it)).catch(alertErr);
 };
 $("#hPrevKeep").onclick = () => { const it = HV.sub || HV.prev; if (it) keepHarvest([it]).catch(alertErr); };
 $("#hPrevClose").onclick = () => endPreview();
@@ -4001,7 +4007,7 @@ function clearSub() {
   if (!HV.sub) return;
   const was = AU.it === HV.sub;
   HV.sub = null; drawHarvestPreview(); drawCtx();
-  if (was) audition(HV.prev, HV.prev.kind === "loop").catch(alertErr);
+  if (was) audition(HV.prev, hvLoops(HV.prev)).catch(alertErr);
 }
 const subEdge = (x, r) => {                      // near an edge: the other one, which stays put
   const it = HV.prev, sub = HV.sub;

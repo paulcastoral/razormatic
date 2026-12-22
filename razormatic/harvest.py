@@ -4,6 +4,7 @@
           (or its split-deeper parts), cleanest first: loud against what's around them
   loops   one per section kind, on the downbeat: a 2-bar drum loop (called a Break when the
           rest of the band drops out) and a 4-bar groove of the whole mix
+  riffs   bass lines, guitar and keys parts, single notes and stabs (riffs.py)
   vocals  sung phrases from the vocal stem, from where they start to where they breathe
 
 Everything is in song time (after edit-mode changes), ready for Project.grab(lane, t0, t1).
@@ -140,7 +141,7 @@ def find_vocals(x: np.ndarray | None, lane: str, bpm: float, bar1: float, sr: in
         return []
     env = np.sqrt(np.mean(m[:n * hop].reshape(n, hop) ** 2, axis=1))
     top = float(np.percentile(env, 99))
-    if top < 1e-5:
+    if top < 10 ** (-50 / 20):             # nobody sings on this one: only leftovers in the stem
         return []
     on = env > top * 10 ** (-24 / 20)
     # join little gaps (breaths inside a phrase), drop blips

@@ -572,3 +572,5 @@ input.big::-webkit-inner-spin-button,input.big::-webkit-outer-spin-button{-webki
 #sCtxLane{width:100%;background:transparent;border-color:transparent;color:#c9cfdb;font-size:12px;padding:4px 2px;cursor:pointer}
 #sCtxLane:hover{border-color:var(--line2)}
 #samp .sctx .lanehead{padding:0 6px}
+.ctxzoom{display:flex;align-items:center;gap:4px;padding:0 8px;flex:none;border-left:1px solid #262c38}
+.ctxzoom .btn{padding:0 8px}

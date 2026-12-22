@@ -341,7 +341,7 @@ async function openProject(id) {
   const p = await api("GET", `/api/projects/${id}`);
   if (!S.project || S.project.id !== id) {        // another song: nothing selected in the last one applies
     STM.sel = null; STM.view = null; STM.hearing = null; STM.tray = []; SE.n = null; SE.list = [];
-    SM.sid = null; SM.data = null; SM.params = {}; if (SM.saveNow) SM.saveNow().catch(() => {});
+    SM.sid = null; SM.data = null; SM.params = {}; SM.ctxView = null; SM.ctxPick = null; if (SM.saveNow) SM.saveNow().catch(() => {});
     if (S.edit) setEditMode(false);
     S.clipPeaks = {}; setClipSel([]);
   }
@@ -1328,7 +1328,7 @@ document.addEventListener("keydown", async (e) => {
     if (HV.prev) {
       if (e.code === "Space") { e.preventDefault(); $("#hPrevPlay").click(); }
       else if (e.code === "Enter") { e.preventDefault(); $("#hPrevKeep").click(); }
-      else if (e.code === "Escape") $("#hPrevClose").click();
+      else if (e.code === "Escape") { if (HV.sub) clearSub(); else $("#hPrevClose").click(); }
       return;
     }
     if (e.code === "Space") { e.preventDefault(); $("#sPlay").click(); }
@@ -2695,6 +2695,11 @@ async function loadSample(sid, from) {            // from: the harvest find it w
   if (HV.prev) endPreview(true);
   SM.sid = sid; SM.data = d; SM.params = Object.assign({}, d.sample.params); SM.sel = null;
   SM.ctxPick = null;                               // the strip shows the lane this sample came from
+  const cs = d.sample, cv = SM.ctxView && ctxView();
+  if (cv && cs.lane !== "import" && (cs.t1 < cv[0] || cs.t0 > cv[1])) {       // zoomed in somewhere else: go to it
+    const mid = (cs.t0 + cs.t1) / 2, half = (cv[1] - cv[0]) / 2;
+    SM.ctxView = [mid - half, mid + half]; SM.ctxView = ctxView();
+  }
   setTimeout(showSel, 0);
   const i = SM.list.findIndex((x) => x.id === sid);
   if (i >= 0) SM.list[i] = d.sample; else SM.list.unshift(d.sample);
@@ -3198,7 +3203,8 @@ $("#sWrap").addEventListener("mousedown", (e) => {
 });
 
 $("#sWrap").addEventListener("mousemove", (e) => {
-  if (!SM.data || HV.prev) { e.currentTarget.style.cursor = "default"; return; }
+  if (HV.prev) { e.currentTarget.style.cursor = subEdge(e.clientX, e.currentTarget.getBoundingClientRect()) !== null ? "ew-resize" : "text"; return; }
+  if (!SM.data) { e.currentTarget.style.cursor = "default"; return; }
   const rect = e.currentTarget.getBoundingClientRect(), p = sp();
   const { dur, pxOf } = sMap(rect);
   const near = Math.abs(e.clientX - pxOf(p.start || 0)) < 10 || Math.abs(e.clientX - pxOf(p.end || dur)) < 10
@@ -3301,13 +3307,32 @@ function ctxLane() {
   if (smp && smp.lane && smp.lane !== "import" && S.waves[smp.lane]) return smp.lane;
   return "mix";
 }
+// the stretch of the song the strip shows: all of it, or zoomed in
+function ctxView() {
+  const T = arrTotal(), v = SM.ctxView;
+  if (!v) return [0, T];
+  const len = Math.max(Math.min(T, 480 / S.project.out.bpm), Math.min(T, v[1] - v[0])), a = Math.max(0, Math.min(T - len, v[0]));     // down to 2 bars
+  return [a, a + len];
+}
+function ctxZoom(f, at) {
+  const [a, b] = ctxView(), it = HV.prev || (SM.data && SM.data.sample.lane !== "import" ? SM.data.sample : null);
+  if (at === undefined) at = it && it.t1 > a && it.t0 < b ? (it.t0 + it.t1) / 2 : (a + b) / 2;       // buttons: around what's selected
+  SM.ctxView = [at - (at - a) * f, at + (b - at) * f];
+  const v = ctxView();
+  SM.ctxView = v[1] - v[0] >= arrTotal() - 0.01 ? null : v;
+  drawCtx();
+}
 function drawCtx() {
   if (!SM.open || S.loaded !== S.project.id) return;
   const lane = ctxLane(), wrap = $("#sCtxWrap"), T = arrTotal(), smp = SM.data && SM.data.sample;
   const wave = S.waves[lane] || S.waves.mix;
-  drawSpectral(layer(wrap, "w"), wave, 0, T, { bg: "#0d1017", map: (t) => arrMap(t, lane), gain: 0.8 });
+  const [v0, v1] = ctxView(), o = S.project.out;
+  drawSpectral(layer(wrap, "w"), wave, v0, v1, { bg: "#0d1017", map: (t) => arrMap(t, lane), gain: 0.8 });
+  const g = layer(wrap, "g");
+  if (SM.ctxView) drawGridLines(g, v0, v1, o.bpm, o.bar1, { labels: true, soft: true }); else fit(g);
   const { ctx, w, h } = fit(layer(wrap, "o"));
-  const x = (t) => (t / T) * w;
+  const x = (t) => ((t - v0) / (v1 - v0)) * w;
+  $("#sCtxFit").disabled = $("#sCtxOut").disabled = !SM.ctxView;
   // sections along the top
   secBlocks().forEach((bl) => { ctx.fillStyle = "rgba(255,255,255,.18)"; ctx.fillRect(x(bl.a), 0, 1, h); });
   // harvest finds as ticks along the bottom
@@ -3323,6 +3348,7 @@ function drawCtx() {
   if (HV.hover) mark(HV.hover.t0, HV.hover.t1, "#ffd38a", "rgba(255,211,138,.25)");
   const pick = SM.ctxSel || (HV.prev && HV.prev.strip ? HV.prev : null);
   if (pick) mark(pick.t0, pick.t1, "#3b82f6", "rgba(59,130,246,.3)");
+  if (HV.sub && !SM.ctxSel) mark(HV.sub.t0, HV.sub.t1, "#cfe0f5", "rgba(120,170,255,.45)");
   const lbl = HV.hover ? HV.hover.label : smp ? (smp.lane === "import" ? "imported · no song spot" : `${laneLabelOf(lane)} · ${barPos(smp.t0)}`) : "";
   const sel = $("#sCtxLane"), lanes = ["mix", ...(S.project.out.stems || [])], key = lanes.join();
   if (sel.dataset.key !== key) {
@@ -3337,12 +3363,28 @@ $("#sCtxLane").onchange = (e) => { const v = e.target.value; e.target.blur(); if
 // drag: that part loops in the big view, ready to Keep · drag an edge to adjust it · click: hear one bar
 // (whole bars; shift: beats, alt: anywhere)
 const stripEdge = (x, r) => {
-  const it = HV.prev && HV.prev.strip ? HV.prev : null, T = arrTotal();
+  const it = HV.prev && HV.prev.strip ? HV.prev : null, [v0, v1] = ctxView();
   if (!it) return null;
-  const xa = r.left + (it.t0 / T) * r.width, xb = r.left + (it.t1 / T) * r.width;
+  const xa = r.left + ((it.t0 - v0) / (v1 - v0)) * r.width, xb = r.left + ((it.t1 - v0) / (v1 - v0)) * r.width;
   if (Math.min(Math.abs(x - xa), Math.abs(x - xb)) > 6) return null;
   return Math.abs(x - xa) < Math.abs(x - xb) ? it.t1 : it.t0;           // the edge that stays put
 };
+// zoom: wheel / pinch around the mouse, sideways scroll pans, double-click shows it all
+$("#sCtxWrap").addEventListener("wheel", (e) => {
+  if (!SM.open) return;
+  e.preventDefault();
+  const r = e.currentTarget.getBoundingClientRect(), [a, b] = ctxView();
+  if ((Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.shiftKey) && !e.ctrlKey) {
+    if (!SM.ctxView) return;
+    const d = ((e.deltaX || e.deltaY) / r.width) * (b - a);
+    SM.ctxView = [a + d, b + d]; SM.ctxView = ctxView(); drawCtx(); return;
+  }
+  ctxZoom(Math.exp(e.deltaY * (e.ctrlKey ? 0.01 : 0.002)), a + ((e.clientX - r.left) / r.width) * (b - a));
+}, { passive: false });
+$("#sCtxWrap").addEventListener("dblclick", () => { stopAudition(); SM.ctxView = null; drawCtx(); });
+$("#sCtxIn").onclick = () => ctxZoom(0.5);
+$("#sCtxOut").onclick = () => ctxZoom(2);
+$("#sCtxFit").onclick = () => { SM.ctxView = null; drawCtx(); };
 $("#sCtxWrap").addEventListener("mousemove", (e) => {
   e.currentTarget.style.cursor = stripEdge(e.clientX, e.currentTarget.getBoundingClientRect()) !== null ? "ew-resize" : "text";
 });
@@ -3350,10 +3392,11 @@ $("#sCtxWrap").addEventListener("mousedown", (e) => {
   if (!SM.open || e.button !== 0) return;
   e.preventDefault();
   const r = e.currentTarget.getBoundingClientRect(), T = arrTotal(), o = S.project.out, bar = 240 / o.bpm, lane = ctxLane();
-  const tAt = (x) => Math.max(0, Math.min(T, ((x - r.left) / r.width) * T));
+  const [v0, v1] = ctxView(), close = (bar / (v1 - v0)) * r.width > 110;       // zoomed in far enough to see beats: snap to them
+  const tAt = (x) => Math.max(v0, Math.min(v1, v0 + ((x - r.left) / r.width) * (v1 - v0)));
   const snap = (t, ev, how) => {
     if (ev.altKey) return t;
-    const g = ev.shiftKey ? bar / 4 : bar;
+    const g = ev.shiftKey || close ? bar / 4 : bar;
     return Math.max(0, Math.min(T, o.bar1 + how((t - o.bar1) / g) * g));
   };
   const hold = stripEdge(e.clientX, r), from = tAt(e.clientX);
@@ -3370,8 +3413,8 @@ $("#sCtxWrap").addEventListener("mousedown", (e) => {
     window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up);
     const p = SM.ctxSel; SM.ctxSel = null;
     if (moved && p && p.t1 - p.t0 > 0.02) {
-      const bars = (p.t1 - p.t0) / bar, at = Math.round((p.t0 - o.bar1) / bar) + 1;
-      previewHarvest({ kind: "loop", strip: true, lane, t0: p.t0, t1: p.t1, label: `${laneLabelOf(lane)} bar ${at} · ${+bars.toFixed(2)} bar${bars === 1 ? "" : "s"}` }).catch(alertErr);
+      const bars = (p.t1 - p.t0) / bar, n = (p.t0 - o.bar1) / bar, at = Math.abs(n - Math.round(n)) < 0.01 ? `bar ${Math.round(n) + 1}` : barPos(p.t0);
+      previewHarvest({ kind: "loop", strip: true, lane, t0: p.t0, t1: p.t1, label: `${laneLabelOf(lane)} ${at} · ${+bars.toFixed(2)} bar${Math.abs(bars - 1) < 0.005 ? "" : "s"}` }).catch(alertErr);
     } else if (!moved && hold === null) {
       const t0 = Math.max(0, o.bar1 + Math.floor((from - o.bar1) / bar) * bar);
       audition({ lane, t0, t1: Math.min(T, t0 + bar) }).catch(alertErr);
@@ -3424,8 +3467,8 @@ function auditionTick() {
   if (!it) return;
   const len = it.t1 - it.t0, el = (performance.now() - AU.t0) / 1000;
   if (!AU.loop && el >= len) { stopAudition(); return; }
-  if (HV.prev === it) {
-    const at = it.t0 + (el % len), [v0, v1] = [it.t0, it.t1], head = $("#sHead");
+  if (HV.prev && (HV.prev === it || HV.sub === it)) {
+    const at = it.t0 + (el % len), [v0, v1] = [HV.prev.t0, HV.prev.t1], head = $("#sHead");
     head.style.display = "block"; head.style.left = `${((at - v0) / (v1 - v0)) * 100}%`;
   }
   requestAnimationFrame(auditionTick);
@@ -3878,7 +3921,7 @@ $("#libImport").onclick = () => openLibImport().catch(alertErr);
 // a find shows in the big waveform and plays; nothing is kept until you hit Keep
 async function previewHarvest(it) {
   SPlay.stop();
-  HV.prev = it;
+  HV.prev = it; HV.sub = null;
   $("#sampler").classList.add("previewing");
   $("#hPrevBar").classList.remove("hidden");
   $("#sLib").classList.add("hidden");
@@ -3897,10 +3940,22 @@ function drawHarvestPreview() {
   drawGridLines(layer(wrap, "g"), it.t0, it.t1, o.bpm, o.bar1, { labels: true });
   const { ctx, w, h } = fit(layer(wrap, "o"));
   ctx.font = "11px Inter, sans-serif"; ctx.fillStyle = "rgba(255,255,255,.55)";
-  ctx.fillText("Preview from the song: Keep it to slice, shape or put it on a pad", 10, h - 10);
+  const x = (t) => ((t - it.t0) / (it.t1 - it.t0)) * w, sub = HV.subDrag || HV.sub;
+  if (sub) {
+    const a = x(sub.t0), b = x(sub.t1), beats = (sub.t1 - sub.t0) / (60 / o.bpm);
+    ctx.fillStyle = "rgba(59,130,246,.25)"; ctx.fillRect(a, 0, b - a, h);
+    ctx.fillStyle = "#3b82f6"; ctx.fillRect(a, 0, 2, h); ctx.fillRect(b - 2, 0, 2, h);
+    const lb = `⟳ ${beats >= 0.1 ? `${+beats.toFixed(2)} beat${Math.abs(beats - 1) < 0.005 ? "" : "s"}` : `${Math.round((sub.t1 - sub.t0) * 1000)} ms`}`;
+    ctx.font = "700 10px JetBrains Mono, Menlo, monospace";
+    const lw = ctx.measureText(lb).width + 10, lx = Math.max(a + 2, Math.min(w - lw, b - lw - 4));
+    ctx.fillStyle = "#3b82f6"; ctx.fillRect(lx, 22, lw, 16);
+    ctx.fillStyle = "#fff"; ctx.fillText(lb, lx + 5, 34);
+    ctx.font = "11px Inter, sans-serif"; ctx.fillStyle = "rgba(255,255,255,.55)";
+  }
+  ctx.fillText(sub ? "Keep takes just the highlighted part · Esc goes back to all of it" : "Drag to loop just a part of it · Keep makes it a sample", 10, h - 10);
 }
 function hvPrevState() {
-  const on = !!(HV.prev && AU.it === HV.prev);
+  const on = !!(HV.prev && AU.it && (AU.it === HV.prev || AU.it === HV.sub));
   $("#hPrevPlay").textContent = on ? "■ Stop" : "▶ Play";
   $("#hPrevPlay").classList.toggle("on", on);
   $$("#hItems .hItem").forEach((x) => {
@@ -3912,7 +3967,7 @@ function hvPrevState() {
 }
 function endPreview(quiet) {
   stopAudition(true);
-  HV.prev = null;
+  HV.prev = null; HV.sub = null;
   $("#sampler").classList.remove("previewing");
   $("#hPrevBar").classList.add("hidden");
   $("#sLib").classList.remove("hidden");
@@ -3920,12 +3975,58 @@ function endPreview(quiet) {
   if (!quiet) { drawSampleWave(); drawCtx(); showSel(); }
 }
 $("#hPrevPlay").onclick = () => {
-  const it = HV.prev;
+  const it = HV.sub || HV.prev;
   if (!it) return;
   if (AU.it === it) stopAudition(); else audition(it, it.kind === "loop").catch(alertErr);
 };
-$("#hPrevKeep").onclick = () => { const it = HV.prev; if (it) keepHarvest([it]).catch(alertErr); };
+$("#hPrevKeep").onclick = () => { const it = HV.sub || HV.prev; if (it) keepHarvest([it]).catch(alertErr); };
 $("#hPrevClose").onclick = () => endPreview();
+// a part of the preview: drag to highlight (it loops, and Keep takes just that), drag an edge to adjust, click to clear.
+// Snaps to beats, or to 16ths when the preview is short; alt: anywhere
+function clearSub() {
+  if (!HV.sub) return;
+  const was = AU.it === HV.sub;
+  HV.sub = null; drawHarvestPreview(); drawCtx();
+  if (was) audition(HV.prev, HV.prev.kind === "loop").catch(alertErr);
+}
+const subEdge = (x, r) => {                      // near an edge: the other one, which stays put
+  const it = HV.prev, sub = HV.sub;
+  if (!it || !sub) return null;
+  const px = (t) => r.left + ((t - it.t0) / (it.t1 - it.t0)) * r.width, da = Math.abs(x - px(sub.t0)), db = Math.abs(x - px(sub.t1));
+  return Math.min(da, db) > 7 ? null : da < db ? sub.t1 : sub.t0;
+};
+$("#sWrap").addEventListener("mousedown", (e) => {
+  const it = HV.prev;
+  if (!it || e.button !== 0) return;
+  e.preventDefault();
+  const r = e.currentTarget.getBoundingClientRect(), o = S.project.out, beat = 60 / o.bpm;
+  const g = it.t1 - it.t0 > 8.5 * beat ? beat : beat / 4;
+  const tAt = (x) => Math.max(it.t0, Math.min(it.t1, it.t0 + ((x - r.left) / r.width) * (it.t1 - it.t0)));
+  const snap = (t, ev) => (ev.altKey ? t : Math.max(it.t0, Math.min(it.t1, o.bar1 + Math.round((t - o.bar1) / g) * g)));
+  const hold = subEdge(e.clientX, r), from = hold !== null ? hold : snap(tAt(e.clientX), e);
+  let moved = false;
+  const move = (ev) => {
+    if (!moved && Math.abs(ev.clientX - e.clientX) < 4) return;
+    moved = true;
+    const t = snap(tAt(ev.clientX), ev);
+    HV.subDrag = { t0: Math.min(from, t), t1: Math.max(from, t) };
+    drawHarvestPreview();
+  };
+  const up = () => {
+    window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up);
+    const d = HV.subDrag; HV.subDrag = null;
+    if (HV.prev !== it) return;
+    if (!moved) { if (hold === null) clearSub(); return; }
+    if (d && d.t1 - d.t0 > 0.02) {
+      const beats = (d.t1 - d.t0) / beat;
+      HV.sub = { kind: "loop", strip: true, lane: it.lane, t0: d.t0, t1: d.t1,
+        label: `${laneLabelOf(it.lane)} ${barPos(d.t0)} · ${+beats.toFixed(2)} beat${Math.abs(beats - 1) < 0.005 ? "" : "s"}` };
+      audition(HV.sub, true).catch(alertErr);
+    }
+    drawHarvestPreview(); drawCtx();
+  };
+  window.addEventListener("mousemove", move); window.addEventListener("mouseup", up);
+});
 
 // ------------------------------------------------------------ sound output: which device, and a test chime
 async function refreshOutput(fresh) {
@@ -3985,6 +4086,9 @@ $("#sGenKit").onclick = async () => {
   } catch (e) { alertErr(e); }
 };
 
+// a page that was reloaded mid-loop: nothing here controls that sound any more, so start quiet
+api("POST", "/api/player/preview", { stop: true }).catch(() => {});
+api("POST", "/api/player", { playing: false }).catch(() => {});
 // anything that failed without its own message
 window.addEventListener("unhandledrejection", (e) => { console.error(e.reason); if (e.reason && e.reason.message) flash(`Didn't work: ${e.reason.message}`); });
 

@@ -713,42 +713,62 @@
     return new Blob([out], { type: "audio/wav" });
   }
 
+  function sliceAudioBuffer(buf, startFrame, numFrames) {
+    const out = new AudioBuffer({
+      length: numFrames,
+      numberOfChannels: buf.numberOfChannels,
+      sampleRate: buf.sampleRate,
+    });
+    for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+      const src = buf.getChannelData(ch);
+      out.getChannelData(ch).set(src.subarray(startFrame, startFrame + numFrames));
+    }
+    return out;
+  }
+
   async function bounceLoop() {
     if (!S.project) return;
     setStatus("Rendering 1-bar loop…");
     const bpm = projectBpm();
     const six = 60 / bpm / 4;
-    const totalDur = 16 * six + 0.5;
+    const barDur = 16 * six;
     const sr = 44100;
-    const off = new OfflineAudioContext(2, Math.ceil(totalDur * sr), sr);
+    const barFrames = Math.round(barDur * sr);
+    // Render 2 bars and keep bar 2 so tails from beat 4 wrap cleanly onto beat 1.
+    const off = new OfflineAudioContext(2, barFrames * 2, sr);
     const notes = scaleNotes();
     const anySolo = FL.drumLanes.some((l) => l.solo);
 
-    for (let c = 0; c < 16; c++) {
-      const when = c * six + (c % 2 ? (FL.swing / 100) * six * 0.35 : 0);
-      const vel = (FL.velocities[c] || 80) / 100;
-      if (FL.mode === "rhythm") {
-        FL.drumLanes.forEach((lane, li) => {
-          const audible = anySolo ? lane.solo : !lane.muted;
-          if (audible && lane.steps[c]) triggerDrum(off, off.destination, li, vel, when);
-        });
-      } else {
-        const grid = FL.mode === "melody" ? FL.melodyGrid : FL.chordsGrid;
-        grid.forEach((row, r) => {
-          if (row[c]) triggerPitched(off, off.destination, FL.mode, notes[r], vel * 0.85, when);
-        });
+    for (let pass = 0; pass < 2; pass++) {
+      const offset = pass * barDur;
+      for (let c = 0; c < 16; c++) {
+        const when = offset + c * six + (c % 2 ? (FL.swing / 100) * six * 0.35 : 0);
+        const vel = (FL.velocities[c] || 80) / 100;
+        if (FL.mode === "rhythm") {
+          FL.drumLanes.forEach((lane, li) => {
+            const audible = anySolo ? lane.solo : !lane.muted;
+            if (audible && lane.steps[c]) triggerDrum(off, off.destination, li, vel, when);
+          });
+        } else {
+          const grid = FL.mode === "melody" ? FL.melodyGrid : FL.chordsGrid;
+          grid.forEach((row, r) => {
+            if (row[c]) triggerPitched(off, off.destination, FL.mode, notes[r], vel * 0.85, when);
+          });
+        }
       }
     }
     const rendered = await off.startRendering();
-    const wav = audioBufferToWavBlob(rendered);
+    const looped = sliceAudioBuffer(rendered, barFrames, barFrames);
+    const wav = audioBufferToWavBlob(looped);
     const fd = new FormData();
-    const fname = `Flip_${FL.mode}_${Math.round(bpm)}bpm.wav`;
+    const bpmLabel = Number.isInteger(bpm) ? String(bpm) : bpm.toFixed(2).replace(/\.?0+$/, "");
+    const fname = `Flip_${FL.mode}_${bpmLabel}bpm.wav`;
     fd.append("files", wav, fname);
     const r = await fetch(`/api/projects/${S.project.id}/samples/import`, { method: "POST", body: fd });
     if (!r.ok) throw new Error(await r.text());
     FL.samples = await api("GET", `/api/projects/${S.project.id}/samples`);
     renderPicker();
-    setStatus(`Saved "${fname}" to Samples`);
+    setStatus(`Saved exact 1-bar loop "${fname}" to Samples`);
   }
 
   async function sendToArrange() {

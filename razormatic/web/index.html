@@ -15,9 +15,10 @@
     <button data-tab="grid" title="Grid check: bar 1, tempo, warp and stems (1)">Grid</button>
     <button data-tab="main" title="Arrange: lanes, edits, steps and export (2)">Arrange</button>
     <button data-tab="stems" title="Stems: every stem and instrument lane stacked; select a bit of any lane and drop it in the tray (3)">Stems</button>
-    <button data-tab="samp" title="Sampler: harvest, shape and slice samples, build the DJS-1000 kit (4)">Sampler</button>
-    <button data-tab="flip" title="Flip Sequencer: 16-step Melody, Chords & Rhythm sequencer using Harvest and kept samples (5)">Flip</button>
-    <button data-tab="rebuild" title="Rebuild: a blank timeline. Put parts of the song, selections and samples together in a new order, then make it a song of its own (6)">Rebuild</button>
+    <button data-tab="samp" title="Sampler: harvest, shape and slice samples (4)">Sampler</button>
+    <button data-tab="flip" title="Flip Sequencer: 16-step Melody, Chords & Rhythm sequencer (5)">Flip</button>
+    <button data-tab="djs" title="DJS-1000: 16-pad hardware kit builder & USB export (6)">DJS</button>
+    <button data-tab="rebuild" title="Rebuild: a blank timeline. Put parts of the song, selections and samples together in a new order, then make it a song of its own (7)">Rebuild</button>
   </nav>
   <div class="spacer"></div>
   <div id="steps" class="steps"></div>
@@ -214,22 +215,31 @@
     <div class="canvaswrap" id="sCtxWrap"></div>
     <div class="ctxzoom"><button class="btn mini" id="sCtxOut" title="Zoom out">−</button><button class="btn mini" id="sCtxIn" title="Zoom in (or scroll / pinch on the strip; sideways scroll moves along)">＋</button><button class="btn mini" id="sCtxFit" title="The whole song (or double-click the strip)">fit</button></div>
   </div>
-    <div id="sampler" class="sampler">
-      <div class="sLeft">
-      <div class="sHarvest panel">
-        <div class="sListHead"><span class="k">HARVEST</span><div class="spacer"></div>
-          <button class="btn mini accent" id="hScan" title="Scan the song (as arranged) for clean drum hits, loops and breaks, bass / guitar / keys riffs and notes, and vocal phrases">Scan song</button></div>
-        <div class="hFilt" id="hFilt"><button data-k="all" class="on">All</button><button data-k="hit">Hits</button><button data-k="loop">Loops</button><button data-k="bass">Bass</button><button data-k="melody" title="Guitar, keys, horns: every other stem this song has">Melody</button><button data-k="vocal">Vocals</button></div>
-        <div id="hItems" class="hItems"><span class="dim"><b>Scan song</b> finds clean drum hits, loops, bass and guitar riffs, and vocal phrases. Click one to hear it, <b>Keep</b> to sample it.</span></div>
-        <div class="row"><button class="btn mini" id="hKeepBest" disabled title="Keep the best hit of each kind, a drum loop, a bass line, a riff and a vocal, then lay out the pads">Keep best + lay out pads</button></div>
-      </div>
-      <div class="sList panel">
-        <div class="sListHead"><span class="k">SAMPLES</span><div class="spacer"></div>
-          <button class="btn mini" id="sImport" title="Bring in audio files: one-shots, or loops (fitted to the song tempo). You can also drag files from Finder onto the sampler, the Samples lane or a step lane.">+ Import</button>
-          <button class="btn mini" id="sBankOpen" title="Samples saved in ~/Razormatic/bank">Bank</button>
-          <input type="file" id="sFiles" multiple accept="audio/*,.wav,.aif,.aiff,.flac,.mp3,.m4a,.ogg" hidden></div>
-        <div id="sItems" class="sItems"></div>
-      </div>
+    <div id="sampler" class="sampler calm">
+      <div class="sLeft panel">
+        <div class="sRailHead">
+          <div class="hFilt" id="sRailTabs">
+            <button data-rail="samples" class="on">Samples</button>
+            <button data-rail="harvest">Harvest</button>
+          </div>
+        </div>
+        <div class="sList" id="sListPane">
+          <div class="sListHead"><span class="k">SAMPLES</span><div class="spacer"></div>
+            <button class="btn mini" id="sImport" title="Bring in audio files: one-shots, or loops (fitted to the song tempo).">+ Import</button>
+            <button class="btn mini" id="sBankOpen" title="Samples saved in ~/Razormatic/bank">Bank</button>
+            <input type="file" id="sFiles" multiple accept="audio/*,.wav,.aif,.aiff,.flac,.mp3,.m4a,.ogg" hidden></div>
+          <div id="sItems" class="sItems"></div>
+        </div>
+        <div class="sHarvest hidden" id="sHarvestPane">
+          <div class="sListHead"><span class="k">HARVEST</span><div class="spacer"></div>
+            <button class="btn mini accent" id="hScan" title="Scan the song (as arranged) for clean drum hits, loops and breaks, bass / guitar / keys riffs and notes, and vocal phrases">Scan song</button></div>
+          <div class="hFilt" id="hFilt"><button data-k="all" class="on">All</button><button data-k="hit">Hits</button><button data-k="loop">Loops</button><button data-k="bass">Bass</button><button data-k="melody" title="Guitar, keys, horns: every other stem this song has">Melody</button><button data-k="vocal">Vocals</button></div>
+          <div id="hItems" class="hItems"><span class="dim"><b>Scan song</b> finds clean drum hits, loops, bass and guitar riffs, and vocal phrases. Click one to hear it, <b>Keep</b> to sample it.</span></div>
+          <button class="btn mini" id="hKeepBest" disabled title="Keep the best hit of each kind, a drum loop, a bass line, a riff and a vocal, then lay out the pads">Keep best + lay out pads</button>
+        </div>
+        <div class="sRailFoot">
+          <button class="btn genkit" id="sGenKit" title="Scan the song if it hasn't been, keep the best hit of each kind, a drum loop, a bass line, a riff and a vocal, then lay out the 16 pads">Auto-build Kit</button>
+        </div>
       </div>
       <div class="sMain panel">
         <div class="row hprevbar hidden" id="hPrevBar">
@@ -244,82 +254,81 @@
           <button class="btn accent" id="sPlay">▶ Preview</button>
           <label class="check" title="Seamless loop: no fades at the seam, preview loops without a gap"><input type="checkbox" id="sLoop"> loop</label>
           <span class="wsep"></span>
-          <span class="dim">Slice</span>
-          <button class="btn" data-slice="transient">Transients</button>
-          <button class="btn" data-slice="4">1/4</button>
-          <button class="btn" data-slice="8">1/8</button>
-          <button class="btn" data-slice="16">1/16</button>
+          <span class="dim tiny">Slice</span>
+          <button class="btn mini" data-slice="transient">Transients</button>
+          <button class="btn mini" data-slice="4">1/4</button>
+          <button class="btn mini" data-slice="8">1/8</button>
+          <button class="btn mini" data-slice="16">1/16</button>
           <span class="wsep"></span>
-          <button class="btn tog" data-p="reverse">Reverse</button>
-          <button class="btn tog" data-p="normalize">Normalize</button>
+          <button class="btn mini tog" data-p="reverse">Rev</button>
+          <button class="btn mini tog" data-p="normalize">Norm</button>
+          <button class="btn mini" id="sCut" disabled title="Make the selection its own sample">Cut</button>
+          <div class="spacer"></div>
+          <button class="btn mini" id="sZoomOut" title="Zoom out">−</button>
+          <button class="btn mini" id="sZoomAll" title="See the whole sample">fit</button>
+          <button class="btn mini" id="sZoomIn" title="Zoom in">＋</button>
         </div>
       </div>
-      <div class="sPads panel">
-        <div class="padhead"><span class="k">PADS · DJS-1000</span><div class="spacer"></div>
-          <button class="btn mini" id="sAuto" title="Lay out this song's samples and slices the DJS-1000 way: 1-4 core drums, 5-8 perc & FX, 9-12 bass & melodic, 13-16 loops & vocals">Auto layout</button>
-          <button class="btn mini" id="sAutoUndo" title="Put the pads back the way they were">↶</button></div>
-        <div id="sPadGrid" class="padgrid"></div>
-        <div class="dim tiny">click plays · ＋ puts the current sample on · alt-click clears</div>
-        <button class="btn accent" id="sDjs" title="Write the pads to a DJS-1000 USB stick as a ready-to-load project, set up the way the pad layout says">Write to DJS stick</button>
-        <button class="btn" id="sKit" title="Write a folder of 01–16 WAVs plus a Pad sheet for DJS-TSP Project Creator">Export kit folder</button>
-        <button class="btn" id="sPadsLib" title="Add every filled pad's sound to the library (tagged by CLAP, filed by stem / BPM / tag)">＋ Pads to library</button>
-        <span id="sKitMsg" class="dim small"></span>
+      <div class="sBottom panel calm-deck">
+        <div class="sDeckTabs" id="sDeckTabs">
+          <button data-deck="info" class="on">Pitch &amp; Info</button>
+          <button data-deck="shape">Shape</button>
+          <button data-deck="use">Use &amp; Library</button>
+          <div class="spacer"></div>
+          <span id="sStatus" class="dim tiny">drag waveform to select · drag S / E · scroll to zoom</span>
+        </div>
+        <div class="sDeckBody">
+          <div class="sDeckPane bInfo" data-pane="info">
+            <div class="bInfoLeft">
+              <div class="row">
+                <input id="sName" class="sname" type="text" spellcheck="false">
+                <button class="btn sq" id="sDelete" title="Delete this sample">✕</button>
+              </div>
+              <div class="row"><span id="sInfo" class="mono dim tiny"></span><span class="dim tiny">·</span><span id="sLen" class="mono dim tiny"></span></div>
+              <div class="row tagrow" id="sLib"></div>
+            </div>
+            <div class="bInfoMid">
+              <div class="pitchrow">
+                <span class="k">PITCH</span>
+                <button class="btn sq" id="sDown">−</button>
+                <b id="sPitch" class="mono">+0 st</b>
+                <button class="btn sq" id="sUp">+</button>
+                <button class="btn" id="sSnap">Snap to key</button>
+                <button class="btn tog hidden" id="sFit" title="An imported loop: stretch it to the song's tempo, pitch kept">Fit to tempo</button>
+              </div>
+              <label class="slider"><span>Cents</span><input type="range" min="-50" max="50" step="1" data-p="cents"><em></em></label>
+            </div>
+            <div class="bInfoRight">
+              <button class="opt2" data-mode="repitch"><b>Repitch</b><br><span>speed changes</span></button>
+              <button class="opt2" data-mode="keep"><b>Keep length</b><br><span>formants kept</span></button>
+            </div>
+          </div>
+          <div class="sDeckPane bShape hidden" data-pane="shape">
+            <div class="bEnv">
+              <div class="phead">ENVELOPE</div>
+              <label class="slider"><span>Attack</span><input type="range" min="0" max="500" step="1" data-p="attack" data-scale="1000"><em></em></label>
+              <label class="slider"><span>Decay</span><input type="range" min="0" max="2000" step="5" data-p="decay" data-scale="1000"><em></em></label>
+              <label class="slider"><span>Sustain</span><input type="range" min="0" max="100" step="1" data-p="sustain" data-scale="100"><em></em></label>
+              <label class="slider"><span>Release</span><input type="range" min="0" max="2000" step="5" data-p="release" data-scale="1000"><em></em></label>
+            </div>
+            <div class="bTone">
+              <div class="phead">FILTER / TONE</div>
+              <label class="slider"><span>High-pass</span><input type="range" min="0" max="100" step="1" data-p="hp" data-log="20,2000"><em></em></label>
+              <label class="slider"><span>Low-pass</span><input type="range" min="0" max="100" step="1" data-p="lp" data-log="400,20000"><em></em></label>
+              <label class="slider"><span>Gain</span><input type="range" min="-24" max="12" step="0.5" data-p="gain_db"><em></em></label>
+              <label class="slider"><span>Fades</span><input type="range" min="0" max="200" step="1" data-p="fades" data-scale="1000"><em></em></label>
+            </div>
+          </div>
+          <div class="sDeckPane bUse hidden" data-pane="use">
+            <button class="btn" id="sPlace" title="Drag across the waveform to select part of it first, or place the whole sample">Place on lane</button>
+            <button class="btn" id="sBank">Save to bank</button>
+            <span class="wsep"></span>
+            <button class="btn" id="libImport" title="Import a folder of samples into the library: analyzed, tagged and filed (no song needed)">Import folder…</button>
+            <button class="btn" id="libFolder" title="Show the library folder in Finder">Library folder</button>
+            <button class="btn" id="libVocab" title="Open tags.txt: the words the smart labeler chooses from. Edit freely.">Edit tag list</button>
+          </div>
+        </div>
       </div>
-      <div class="sBottom">
-        <div class="panel bInfo">
-          <div class="phead">SAMPLE INFO &amp; BANK</div>
-          <div class="row">
-            <input id="sName" class="sname" type="text" spellcheck="false">
-            <button class="btn sq" id="sDelete" title="Delete this sample">✕</button>
-          </div>
-          <div class="row"><span id="sInfo" class="mono dim"></span><div class="spacer"></div><span id="sLen" class="mono dim"></span></div>
-          <div class="row tagrow" id="sLib"></div>
-          <div class="pitchrow">
-            <span class="k">PITCH</span>
-            <button class="btn sq" id="sDown">−</button>
-            <b id="sPitch" class="mono">+0 st</b>
-            <button class="btn sq" id="sUp">+</button>
-            <button class="btn" id="sSnap">Snap to key</button>
-            <button class="btn tog hidden" id="sFit" title="An imported loop: stretch it to the song's tempo, pitch kept">Fit to tempo</button>
-          </div>
-          <label class="slider"><span>cents</span><input type="range" min="-50" max="50" step="1" data-p="cents"><em></em></label>
-          <div class="row">
-            <button class="opt2" data-mode="repitch"><b>Repitch</b><br><span>speed changes, sampler style</span></button>
-            <button class="opt2" data-mode="keep"><b>Keep length</b><br><span>formants kept</span></button>
-          </div>
-        </div>
-        <div class="panel bEnv">
-          <div class="phead">ENVELOPE</div>
-          <label class="slider"><span>Attack</span><input type="range" min="0" max="500" step="1" data-p="attack" data-scale="1000"><em></em></label>
-          <label class="slider"><span>Decay</span><input type="range" min="0" max="2000" step="5" data-p="decay" data-scale="1000"><em></em></label>
-          <label class="slider"><span>Sustain</span><input type="range" min="0" max="100" step="1" data-p="sustain" data-scale="100"><em></em></label>
-          <label class="slider"><span>Release</span><input type="range" min="0" max="2000" step="5" data-p="release" data-scale="1000"><em></em></label>
-        </div>
-        <div class="panel bTone">
-          <div class="phead">FILTER / TONE</div>
-          <label class="slider"><span>High-pass</span><input type="range" min="0" max="100" step="1" data-p="hp" data-log="20,2000"><em></em></label>
-          <label class="slider"><span>Low-pass</span><input type="range" min="0" max="100" step="1" data-p="lp" data-log="400,20000"><em></em></label>
-          <label class="slider"><span>Gain</span><input type="range" min="-24" max="12" step="0.5" data-p="gain_db"><em></em></label>
-          <label class="slider"><span>Fades</span><input type="range" min="0" max="200" step="1" data-p="fades" data-scale="1000"><em></em></label>
-        </div>
-        <div class="panel bUse">
-          <div class="phead">USE IT</div>
-          <button class="btn" id="sPlace" title="Drag across the waveform to select part of it first, or place the whole sample">Place on lane</button>
-          <button class="btn" id="sCut" disabled title="Make the selection its own sample">Cut to new sample</button>
-          <button class="btn" id="sBank">Save to bank</button>
-          <button class="btn genkit" id="sGenKit" title="Scan the song if it hasn't been, keep the best hit of each kind, a drum loop, a bass line, a riff and a vocal, then lay out the 16 pads">GENERATE SAMPLE KIT</button>
-        </div>
-      </div>
-  </div>
-  <div class="mfoot">
-    <span id="sStatus" class="dim">drag across the waveform to select · drag S / E or a slice marker · scroll or pinch to zoom · double-click to see it all</span>
-    <div class="spacer"></div>
-    <button class="btn mini" id="libImport" title="Import a folder of samples into the library: analyzed, tagged and filed (no song needed)">Import folder…</button>
-    <button class="btn mini" id="libFolder" title="Show the library folder in Finder">Library folder</button>
-    <button class="btn mini" id="libVocab" title="Open tags.txt: the words the smart labeler chooses from. Edit freely.">Edit tag list</button>
-    <button class="btn mini" id="sZoomOut" title="Zoom out">−</button>
-    <button class="btn mini" id="sZoomAll" title="See the whole sample">fit</button>
-    <button class="btn mini" id="sZoomIn" title="Zoom in">＋</button>
   </div>
 </section>
 
@@ -371,65 +380,110 @@
 
 <!-- FLIP SEQUENCER -->
 <section id="flip" class="screen hidden">
-  <div class="mbar">
-    <div class="transport">
-      <button id="flPlay" class="playbtn" title="Play / stop (space)">▶</button>
-    </div>
-    <div class="readout mono">
-      <span class="rpos"><b id="flBpm">—</b> <span class="dim">BPM</span></span>
-      <span class="dim" id="flKey">—</span>
-    </div>
-    <label class="fl-swing" title="Push even 16th notes late for groove">
-      <span class="dim tiny">SWING</span>
-      <input type="range" id="flSwing" min="0" max="60" step="1" value="18">
-      <span class="mono tiny" id="flSwingVal">18%</span>
-    </label>
-    <div class="spacer"></div>
-    <button id="flToArrange" class="btn" title="Send the Rhythm pattern to Arrange as a step lane (uses lanes with saved samples)">+ Send to Arrange</button>
-    <button id="flBounce" class="btn accent" title="Render this 1-bar loop to a WAV in Samples">Bounce to Samples</button>
-  </div>
   <div class="flipwrap">
     <aside class="panel flipPick">
-      <div class="sListHead">
-        <span class="k">HARVEST &amp; SAMPLES</span>
-        <div class="spacer"></div>
-        <button class="btn mini accent" id="flScan" title="Scan the song for clean hits, loops, bass, riffs and vocals">Scan song</button>
-      </div>
-      <div class="hFilt" id="flSrcFilt">
-        <button data-src="harvest" class="on">Harvest</button>
-        <button data-src="samples">Samples</button>
+      <div class="sRailHead">
+        <div class="hFilt" id="flSrcFilt">
+          <button data-src="harvest" class="on">Harvest</button>
+          <button data-src="samples">Samples</button>
+        </div>
+        <button class="btn mini" id="flScan" title="Scan the song for clean hits, loops, bass, riffs and vocals">Scan</button>
       </div>
       <div class="dim tiny" id="flTargetHint">Target lane: <b>KICK</b> — click Assign to load</div>
       <div id="flPickList" class="hItems">
-        <span class="dim">Click <b>Scan song</b> or <b>Auto-Pull Harvest</b> to load sounds from this track.</span>
+        <span class="dim">Click <b>Scan</b> or <b>Auto-Pull Harvest</b> to load sounds from this track.</span>
+      </div>
+      <div class="sRailFoot">
+        <button class="btn fl-pull-btn" id="flAutoPull" title="Auto-fill Rhythm hits (and Melody/Chords sample) from Harvest">✦ Auto-Pull Harvest</button>
       </div>
     </aside>
     <div class="panel flipMain">
+      <div class="fl-topbar">
+        <button id="flPlay" class="fl-playbtn" title="Play / stop (space)">▶</button>
+        <div class="fl-chip mono"><b id="flBpm">—</b> <span class="dim">BPM</span></div>
+        <div class="fl-chip mono dim" id="flKey">—</div>
+        <label class="fl-swing" title="Push even 16th notes late for groove">
+          <span class="dim tiny">Swing</span>
+          <span class="mono tiny" id="flSwingVal">18%</span>
+          <input type="range" id="flSwing" min="0" max="60" step="1" value="18">
+        </label>
+        <div class="spacer"></div>
+        <button class="btn fl-copy-btn" id="flCopySong" title="Copy a 1-bar drum pattern from the song's drums stem (click again to try another bar)">Copy from song</button>
+        <button class="btn fl-dice-btn" id="flDice" title="Generate a new pattern in the current mode">Randomize</button>
+        <button class="btn" id="flClear" title="Clear steps in the current mode">Clear</button>
+        <div class="fl-export-wrap">
+          <button class="btn accent" id="flExportBtn">Export ▾</button>
+          <div class="fl-export-menu hidden" id="flExportMenu">
+            <button id="flBounce" title="Render this exact 1-bar loop to a WAV in Samples">Bounce to Samples</button>
+            <button id="flToArrange" title="Send the Rhythm pattern to Arrange as a step lane">Send to Arrange</button>
+          </div>
+        </div>
+      </div>
       <div class="fl-toolbar">
         <div class="fl-modes" id="flModes">
-          <button class="fl-mode-btn" data-mode="melody">♫ Melody</button>
-          <button class="fl-mode-btn" data-mode="chords">🎹 Chords</button>
-          <button class="fl-mode-btn active" data-mode="rhythm">🥁 Rhythm</button>
+          <button class="fl-mode-btn" data-mode="melody">Melody</button>
+          <button class="fl-mode-btn" data-mode="chords">Chords</button>
+          <button class="fl-mode-btn active" data-mode="rhythm">Rhythm</button>
         </div>
         <div class="fl-voice-badge hidden" id="flVoiceBadge" title="Toggle between assigned sample and built-in synth for pitched mode">
           <span class="fl-src-tag synth" id="flVoiceTag">SYNTH</span>
           <span class="tiny dim" id="flVoiceName">Built-in synth</span>
         </div>
         <div class="spacer"></div>
-        <button class="btn fl-pull-btn" id="flAutoPull" title="Auto-fill Rhythm hits (and Melody/Chords sample) from Harvest">✦ Auto-Pull Harvest</button>
-        <button class="btn fl-copy-btn" id="flCopySong" title="Copy a 1-bar drum pattern from the song's drums stem (click again to try another bar)">⧉ Copy from song</button>
-        <button class="btn fl-dice-btn" id="flDice" title="Generate a new pattern in the current mode">⚄ Randomize Pattern</button>
-        <button class="btn" id="flClear" title="Clear steps in the current mode">Clear</button>
+        <div class="fl-status mono tiny dim" id="flStatus"></div>
       </div>
       <div class="fl-roll-wrap">
         <div class="fl-drum-grid" id="flGrid"></div>
         <div class="fl-vel-lane" id="flVel"></div>
       </div>
-      <div class="dim tiny fl-hint" id="flHint">
-        Click cells to program Melody, Chords, or Rhythm · Drag VEL stems to sculpt groove · Click a lane name to target it for Harvest sounds
-      </div>
-      <div class="fl-status mono tiny dim" id="flStatus"></div>
     </div>
+  </div>
+</section>
+
+<!-- DJS-1000 KIT BUILDER -->
+<section id="djs" class="screen hidden">
+  <div class="djswrap">
+    <aside class="panel djsPick">
+      <div class="sRailHead">
+        <div class="hFilt" id="djsSrcFilt">
+          <button data-src="samples" class="on">Samples</button>
+          <button data-src="harvest">Harvest</button>
+        </div>
+      </div>
+      <div id="djsPickList" class="hItems">
+        <span class="dim tiny">Pick a sound to preview or load it in Sampler, then click <b>+</b> on any pad.</span>
+      </div>
+      <div class="sRailFoot">
+        <button class="btn" id="sAuto" title="Lay out this song's samples and slices the DJS-1000 way: 1-4 core drums, 5-8 perc & FX, 9-12 bass & melodic, 13-16 loops & vocals">Auto-layout Kit</button>
+      </div>
+    </aside>
+    <div class="panel djsCenter">
+      <div class="padhead">
+        <span class="k">PIONEER DJS-1000 KIT BUILDER</span>
+        <div class="spacer"></div>
+        <span class="dim tiny">16 PADS</span>
+        <button class="btn mini" id="sAutoUndo" title="Put the pads back the way they were">↶</button>
+      </div>
+      <div class="djsGridWrap">
+        <div class="djsRowLabels">
+          <span>DRUMS</span>
+          <span>PERC</span>
+          <span>BASS</span>
+          <span>LOOPS</span>
+        </div>
+        <div id="sPadGrid" class="padgrid djsPadGrid"></div>
+      </div>
+      <div class="dim tiny">click plays · ＋ puts the current sample on · alt-click clears</div>
+    </div>
+    <aside class="panel djsInspector">
+      <div class="phead">KIT EXPORT &amp; LIBRARY</div>
+      <div class="dim tiny">Pads 1–4 core drums · 5–8 perc &amp; FX · 9–12 bass &amp; melody · 13–16 loops &amp; vocals.</div>
+      <div class="djsMeta mono tiny dim" id="sKitMsg"></div>
+      <div class="spacer"></div>
+      <button class="btn" id="sPadsLib" title="Add every filled pad's sound to the library (tagged by CLAP, filed by stem / BPM / tag)">＋ Pads to library</button>
+      <button class="btn" id="sKit" title="Write a folder of 01–16 WAVs plus a Pad sheet for DJS-TSP Project Creator">Export kit folder</button>
+      <button class="btn accent djsWriteBtn" id="sDjs" title="Write the pads to a DJS-1000 USB stick as a ready-to-load project">Write to DJS stick</button>
+    </aside>
   </div>
 </section>
 

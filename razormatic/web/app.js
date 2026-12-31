@@ -382,7 +382,7 @@ function setScreen(name) {
   if (name !== "samp" && SM.open) { SM.open = false; SPlay.stop(); stopAudition(true); }
   if (name !== "flip" && typeof flipStop === "function") flipStop();
   S.screen = name;
-  ["home", "grid", "main", "stems", "samp", "flip", "rebuild"].forEach((n) => $(`#${n}`).classList.toggle("hidden", n !== name));
+  ["home", "grid", "main", "stems", "samp", "flip", "djs", "rebuild"].forEach((n) => $(`#${n}`).classList.toggle("hidden", n !== name));
   const ready = !!(S.project && S.project.out && S.project.stage === "ready");
   $("#tabs").classList.toggle("hidden", name === "home");
   $$("#tabs button").forEach((b) => {
@@ -391,7 +391,7 @@ function setScreen(name) {
   });
   $("#steps").classList.toggle("hidden", ready || name === "home");
 }
-// tabs: Grid · Arrange · Stems · Sampler · Flip · Rebuild (keys 1–6)
+// tabs: Grid · Arrange · Stems · Sampler · Flip · DJS · Rebuild (keys 1–7)
 async function showTab(tab) {
   if (!S.project || tab === S.screen) return;
   if (tab === "grid") { P.stop(true); SPlay.stop(); return showGrid(); }
@@ -400,6 +400,7 @@ async function showTab(tab) {
   if (tab === "stems") return openStems();
   if (tab === "samp") return openSampler();
   if (tab === "flip") return openFlip();
+  if (tab === "djs") return openDjs();
   if (tab === "rebuild") return openRebuild();
 }
 $$("#tabs button").forEach((b) => (b.onclick = () => showTab(b.dataset.tab).catch(alertErr)));
@@ -1351,8 +1352,8 @@ document.addEventListener("keydown", async (e) => {
   if (!$("#bankDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#bankDlg").classList.add("hidden"); return; }
   if (!$("#libDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#libDlg").classList.add("hidden"); return; }
   if (e.code === "Escape" && S.screen === "main" && S.range) { setRange(null); return; }
-  if (S.project && S.screen !== "home" && !e.metaKey && !e.ctrlKey && !e.altKey && ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6"].includes(e.code)) {
-    showTab({ Digit1: "grid", Digit2: "main", Digit3: "stems", Digit4: "samp", Digit5: "flip", Digit6: "rebuild" }[e.code]).catch(alertErr); return;
+  if (S.project && S.screen !== "home" && !e.metaKey && !e.ctrlKey && !e.altKey && ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7"].includes(e.code)) {
+    showTab({ Digit1: "grid", Digit2: "main", Digit3: "stems", Digit4: "samp", Digit5: "flip", Digit6: "djs", Digit7: "rebuild" }[e.code]).catch(alertErr); return;
   }
   if ((S.screen === "main" || S.screen === "stems") && (e.code === "BracketLeft" || e.code === "BracketRight") && !e.metaKey && !e.ctrlKey) {
     e.preventDefault(); jumpCue(e.code === "BracketRight" ? 1 : -1); return;
@@ -4127,6 +4128,63 @@ $("#sGenKit").onclick = async () => {
 
 // a page that was reloaded mid-loop: nothing here controls that sound any more, so start quiet
 api("POST", "/api/player/preview", { stop: true }).catch(() => {});
+
+// ------------------------------------------------------------ calm redesign: Sampler rail/deck tabs & DJS tab
+$$("#sRailTabs button").forEach((b) => (b.onclick = () => {
+  const rail = b.dataset.rail;
+  $$("#sRailTabs button").forEach((x) => x.classList.toggle("on", x === b));
+  $("#sListPane")?.classList.toggle("hidden", rail !== "samples");
+  $("#sHarvestPane")?.classList.toggle("hidden", rail !== "harvest");
+}));
+$$("#sDeckTabs button").forEach((b) => (b.onclick = () => {
+  const deck = b.dataset.deck;
+  $$("#sDeckTabs button").forEach((x) => x.classList.toggle("on", x === b));
+  $$("#sBottom .sDeckPane, .sDeckBody .sDeckPane").forEach((p) => p.classList.toggle("hidden", p.dataset.pane !== deck));
+}));
+
+let djsSrc = "samples";
+async function renderDjsPicker() {
+  const list = $("#djsPickList");
+  if (!list || !S.project) return;
+  $$("#djsSrcFilt button").forEach((b) => b.classList.toggle("on", b.dataset.src === djsSrc));
+  if (djsSrc === "harvest") {
+    const items = (typeof hvAll === "function" ? hvAll() : []) || [];
+    if (!items.length) {
+      list.innerHTML = `<span class="dim tiny">Scan the song in Sampler or Flip first to browse Harvest hits.</span>`;
+      return;
+    }
+    list.innerHTML = items.slice(0, 50).map((it, i) => {
+      const name = (it.label || it.kind || "hit").split(" · ")[0];
+      return `<div class="fl-pick-row"><div class="fl-pick-meta" data-djs-h="${i}"><b>${esc(name)}</b><span>${esc(it.lane || "")}</span></div></div>`;
+    }).join("");
+    list.querySelectorAll("[data-djs-h]").forEach((el) => (el.onclick = () => audition(items[Number(el.dataset.djsH)]).catch(alertErr)));
+    return;
+  }
+  const samples = await api("GET", `/api/projects/${S.project.id}/samples`).catch(() => []);
+  if (!samples.length) {
+    list.innerHTML = `<span class="dim tiny">No samples yet. Keep hits in Sampler or bounce a loop in Flip.</span>`;
+    return;
+  }
+  list.innerHTML = samples.map((s) => `<div class="fl-pick-row"><div class="fl-pick-meta" data-djs-s="${esc(s.id)}"><b>${esc(s.name)}</b><span>sample</span></div></div>`).join("");
+  list.querySelectorAll("[data-djs-s]").forEach((el) => (el.onclick = async () => {
+    try {
+      SM.cur = el.dataset.djsS;
+      await openSample(SM.cur);
+      setScreen("djs");
+    } catch (e) { alertErr(e); }
+  }));
+}
+$$("#djsSrcFilt button").forEach((b) => (b.onclick = () => {
+  djsSrc = b.dataset.src;
+  renderDjsPicker().catch(alertErr);
+}));
+async function openDjs() {
+  if (!S.project) return;
+  setScreen("djs");
+  steps(4);
+  if (typeof renderPads === "function") renderPads();
+  await renderDjsPicker();
+}
 api("POST", "/api/player", { playing: false }).catch(() => {});
 // anything that failed without its own message
 window.addEventListener("unhandledrejection", (e) => { console.error(e.reason); if (e.reason && e.reason.message) flash(`Didn't work: ${e.reason.message}`); });

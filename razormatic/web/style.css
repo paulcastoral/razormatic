@@ -672,3 +672,77 @@ input.big::-webkit-inner-spin-button,input.big::-webkit-outer-spin-button{-webki
 .fl-status{min-height:16px}
 .fl-copy-btn{border-color:#e9794c;color:#ffab84;background:rgba(233,121,76,.12)}
 .fl-copy-btn:hover{background:rgba(233,121,76,.22);color:#fff}
+
+/* ---------- Calm redesign: Sampler, Flip & dedicated DJS-1000 tab ---------- */
+.sRailHead{display:flex;align-items:center;gap:6px;flex:none}
+.sRailHead .hFilt{flex:1;display:flex;background:#111216;border:1px solid var(--line);border-radius:7px;padding:2px;gap:2px}
+.sRailHead .hFilt button{flex:1;height:26px;border:none;border-radius:5px;background:transparent;color:var(--dim);font-weight:600;cursor:pointer}
+.sRailHead .hFilt button.on{background:var(--panel2);color:var(--ink)}
+.sRailFoot{margin-top:auto;padding-top:8px;border-top:1px solid var(--line);flex:none}
+.sRailFoot .btn{width:100%}
+
+/* Sampler: 2-column (unified left rail + hero waveform) + single tabbed bottom deck */
+#samp .sampler.calm{
+  display:grid;
+  grid-template-columns:250px minmax(0,1fr);
+  grid-template-rows:minmax(0,1fr) auto;
+  grid-template-areas:"left main" "left bottom";
+  gap:12px;
+  padding:12px;
+}
+#samp .sLeft{grid-area:left;display:flex;flex-direction:column;gap:10px;min-height:0;overflow:hidden;padding:10px}
+#samp .sList,#samp .sHarvest{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;width:auto;padding:0;border:none;background:transparent}
+#samp .sMain{grid-area:main;display:flex;flex-direction:column;min-height:0;padding:10px;gap:10px}
+#samp .sBottom.calm-deck{
+  grid-area:bottom;
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  padding:10px 14px 12px;
+  min-height:0;
+}
+.sDeckTabs{display:flex;align-items:center;gap:4px;border-bottom:1px solid var(--line);padding-bottom:8px}
+.sDeckTabs button{height:28px;padding:0 12px;border:none;border-radius:6px;background:transparent;color:var(--dim);font-weight:600;cursor:pointer}
+.sDeckTabs button:hover{color:var(--ink)}
+.sDeckTabs button.on{background:var(--panel2);color:var(--ink);box-shadow:inset 0 -2px 0 var(--accent)}
+.sDeckBody{min-height:84px;display:flex;align-items:center}
+.sDeckPane{width:100%;display:flex;align-items:center;gap:20px;flex-wrap:wrap}
+.sDeckPane.bInfo{display:grid;grid-template-columns:minmax(220px,1.2fr) minmax(240px,1.2fr) auto;gap:20px;align-items:center}
+.bInfoLeft,.bInfoMid{display:flex;flex-direction:column;gap:6px}
+.bInfoRight{display:flex;gap:8px}
+.sDeckPane.bShape{display:grid;grid-template-columns:1fr 1fr;gap:28px;align-items:start}
+.sDeckPane.bShape .bEnv,.sDeckPane.bShape .bTone{display:flex;flex-direction:column;gap:6px}
+.sDeckPane.bUse{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#samp .sBottom .panel{max-height:none;overflow:visible}
+
+/* Flip refinements */
+.fl-topbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding-bottom:10px;border-bottom:1px solid var(--line)}
+.fl-playbtn{width:34px;height:34px;border-radius:50%;border:none;background:var(--accent);color:#141518;font-size:13px;font-weight:800;cursor:pointer;flex:none;display:inline-flex;align-items:center;justify-content:center}
+.fl-playbtn:hover{filter:brightness(1.08)}
+.fl-playbtn.on{background:#e95b45;color:#fff}
+.fl-chip{padding:4px 10px;border-radius:6px;background:var(--panel2);border:1px solid var(--line);font-size:12px}
+.fl-export-wrap{position:relative}
+.fl-export-menu{position:absolute;right:0;top:36px;min-width:170px;background:#1c1e23;border:1px solid var(--line2);border-radius:8px;padding:4px;display:flex;flex-direction:column;gap:2px;z-index:40;box-shadow:0 12px 28px rgba(0,0,0,.45)}
+.fl-export-menu button{text-align:left;padding:7px 10px;border:none;border-radius:5px;background:transparent;color:var(--ink);cursor:pointer;font-size:12px}
+.fl-export-menu button:hover{background:var(--panel2)}
+.fl-step-nums{display:grid;grid-template-columns:136px repeat(16,minmax(26px,1fr));gap:4px;margin-bottom:2px}
+.fl-step-nums span{font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;font-size:9px;color:#6f7683;text-align:center}
+.fl-step-nums span.beat{color:#aeb5c2;font-weight:700}
+
+/* Dedicated DJS-1000 tab */
+.djswrap{flex:1;min-height:0;display:grid;grid-template-columns:250px minmax(0,1fr) 260px;gap:12px;padding:12px;overflow:hidden}
+.djsPick{display:flex;flex-direction:column;gap:10px;min-height:0;overflow:hidden;padding:10px}
+.djsPick .hItems{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:4px}
+.djsCenter{display:flex;flex-direction:column;gap:14px;min-height:0;padding:16px;overflow:auto;align-items:center}
+.djsCenter .padhead{width:100%;max-width:680px;display:flex;align-items:center;gap:8px}
+.djsGridWrap{width:100%;max-width:680px;display:grid;grid-template-columns:54px 1fr;gap:12px;align-items:center}
+.djsRowLabels{display:grid;grid-template-rows:repeat(4,1fr);height:100%;align-items:center}
+.djsRowLabels span{font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;font-size:10px;letter-spacing:.12em;color:#7f8794;font-weight:700;text-align:right}
+.djsPadGrid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;width:100%}
+.djsPadGrid > *{aspect-ratio:1.15;border-radius:10px;position:relative;overflow:hidden}
+.djsPadGrid > *:nth-child(-n+4)::after{content:"";position:absolute;left:10px;right:10px;bottom:6px;height:3px;border-radius:2px;background:#e9794c;opacity:.85}
+.djsPadGrid > *:nth-child(n+5):nth-child(-n+8)::after{content:"";position:absolute;left:10px;right:10px;bottom:6px;height:3px;border-radius:2px;background:#f0b649;opacity:.85}
+.djsPadGrid > *:nth-child(n+9):nth-child(-n+12)::after{content:"";position:absolute;left:10px;right:10px;bottom:6px;height:3px;border-radius:2px;background:#a794e8;opacity:.85}
+.djsPadGrid > *:nth-child(n+13)::after{content:"";position:absolute;left:10px;right:10px;bottom:6px;height:3px;border-radius:2px;background:#57bda0;opacity:.85}
+.djsInspector{display:flex;flex-direction:column;gap:10px;padding:14px;min-height:0}
+.djsWriteBtn{height:38px;font-weight:700}

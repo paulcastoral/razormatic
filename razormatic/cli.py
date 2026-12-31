@@ -147,6 +147,11 @@ def _cmd_stems(args):
         print(f"  {k:<7} {v}")
 
 
+def _cmd_mcp(_args):
+    from .mcp_server import serve_stdio
+    serve_stdio()
+
+
 def main(argv=None):
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     ap = argparse.ArgumentParser(prog="razormatic", description="Rework machine for songs.")
@@ -172,6 +177,8 @@ def main(argv=None):
                    choices=("fast", "clean", "demucs", "demucs_ft", "six", "inst"),
                    help="fast=Stem Fission Small (default), clean=Stem Fission Large, demucs/demucs_ft=Demucs, six=6-stem, inst=DeFormer")
     d.set_defaults(fn=_cmd_stems)
+    e = sub.add_parser("mcp", help="run the Razormatic MCP server over stdio")
+    e.set_defaults(fn=_cmd_mcp)
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0].startswith("-") and argv[0] not in ("-h", "--help"):
         argv = ["app"] + argv              # `razormatic --browser` is `razormatic app --browser`

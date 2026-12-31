@@ -408,6 +408,13 @@ def library_reveal(body: dict):
     return {"path": str(path)}
 
 
+@app.get("/api/projects/{pid}/harvest")
+def get_harvest(pid: str):
+    """Return the last saved Harvest scan for this project (or {} if none)."""
+    p = get(pid)
+    return p.saved_harvest() or {}
+
+
 @app.post("/api/projects/{pid}/harvest")
 def harvest(pid: str):
     """Scan the song for samples worth keeping (a job: it reads every stem)."""

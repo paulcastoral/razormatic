@@ -875,8 +875,19 @@
     $("#flCopySong").onclick = () => copyPatternFromSong().catch((e) => setStatus(`Copy failed: ${e.message || e}`));
     $("#flDice").onclick = randomize;
     $("#flClear").onclick = clearMode;
-    $("#flBounce").onclick = () => bounceLoop().catch((e) => setStatus(`Bounce failed: ${e.message || e}`));
-    $("#flToArrange").onclick = () => sendToArrange().catch((e) => setStatus(`Send failed: ${e.message || e}`));
+    const expBtn = $("#flExportBtn"), expMenu = $("#flExportMenu");
+    if (expBtn && expMenu) {
+      expBtn.onclick = (e) => { e.stopPropagation(); expMenu.classList.toggle("hidden"); };
+      document.addEventListener("click", (e) => { if (!e.target.closest(".fl-export-wrap")) expMenu.classList.add("hidden"); });
+    }
+    $("#flBounce").onclick = () => {
+      expMenu?.classList.add("hidden");
+      bounceLoop().catch((e) => setStatus(`Bounce failed: ${e.message || e}`));
+    };
+    $("#flToArrange").onclick = () => {
+      expMenu?.classList.add("hidden");
+      sendToArrange().catch((e) => setStatus(`Send failed: ${e.message || e}`));
+    };
   }
 
   window.openFlip = async function () {

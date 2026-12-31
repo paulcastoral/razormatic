@@ -380,8 +380,9 @@ function setScreen(name) {
   if (name !== "grid" && WP.playing) stopWarpPreview();       // or it keeps looping under the next tab
   if (name !== "stems" && STM.hearing) stopHearing();
   if (name !== "samp" && SM.open) { SM.open = false; SPlay.stop(); stopAudition(true); }
+  if (name !== "flip" && typeof flipStop === "function") flipStop();
   S.screen = name;
-  ["home", "grid", "main", "stems", "samp", "rebuild"].forEach((n) => $(`#${n}`).classList.toggle("hidden", n !== name));
+  ["home", "grid", "main", "stems", "samp", "flip", "rebuild"].forEach((n) => $(`#${n}`).classList.toggle("hidden", n !== name));
   const ready = !!(S.project && S.project.out && S.project.stage === "ready");
   $("#tabs").classList.toggle("hidden", name === "home");
   $$("#tabs button").forEach((b) => {
@@ -390,7 +391,7 @@ function setScreen(name) {
   });
   $("#steps").classList.toggle("hidden", ready || name === "home");
 }
-// tabs: Grid · Arrange · Sampler (keys 1 2 3)
+// tabs: Grid · Arrange · Stems · Sampler · Flip · Rebuild (keys 1–6)
 async function showTab(tab) {
   if (!S.project || tab === S.screen) return;
   if (tab === "grid") { P.stop(true); SPlay.stop(); return showGrid(); }
@@ -398,6 +399,7 @@ async function showTab(tab) {
   if (tab === "main") return showMain();
   if (tab === "stems") return openStems();
   if (tab === "samp") return openSampler();
+  if (tab === "flip") return openFlip();
   if (tab === "rebuild") return openRebuild();
 }
 $$("#tabs button").forEach((b) => (b.onclick = () => showTab(b.dataset.tab).catch(alertErr)));
@@ -1349,13 +1351,14 @@ document.addEventListener("keydown", async (e) => {
   if (!$("#bankDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#bankDlg").classList.add("hidden"); return; }
   if (!$("#libDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#libDlg").classList.add("hidden"); return; }
   if (e.code === "Escape" && S.screen === "main" && S.range) { setRange(null); return; }
-  if (S.project && S.screen !== "home" && !e.metaKey && !e.ctrlKey && !e.altKey && ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5"].includes(e.code)) {
-    showTab({ Digit1: "grid", Digit2: "main", Digit3: "stems", Digit4: "samp", Digit5: "rebuild" }[e.code]).catch(alertErr); return;
+  if (S.project && S.screen !== "home" && !e.metaKey && !e.ctrlKey && !e.altKey && ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6"].includes(e.code)) {
+    showTab({ Digit1: "grid", Digit2: "main", Digit3: "stems", Digit4: "samp", Digit5: "flip", Digit6: "rebuild" }[e.code]).catch(alertErr); return;
   }
   if ((S.screen === "main" || S.screen === "stems") && (e.code === "BracketLeft" || e.code === "BracketRight") && !e.metaKey && !e.ctrlKey) {
     e.preventDefault(); jumpCue(e.code === "BracketRight" ? 1 : -1); return;
   }
   if (S.screen === "stems") { stemsKey(e); return; }
+  if (S.screen === "flip") { if (typeof flipKey === "function") flipKey(e); return; }
   if (S.screen === "rebuild") { rbKey(e); return; }
   if (S.screen === "samp") {
     if (HV.prev) {

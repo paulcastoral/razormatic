@@ -16,7 +16,8 @@
     <button data-tab="main" title="Arrange: lanes, edits, steps and export (2)">Arrange</button>
     <button data-tab="stems" title="Stems: every stem and instrument lane stacked; select a bit of any lane and drop it in the tray (3)">Stems</button>
     <button data-tab="samp" title="Sampler: harvest, shape and slice samples, build the DJS-1000 kit (4)">Sampler</button>
-    <button data-tab="rebuild" title="Rebuild: a blank timeline. Put parts of the song, selections and samples together in a new order, then make it a song of its own (5)">Rebuild</button>
+    <button data-tab="flip" title="Flip Sequencer: 16-step Melody, Chords & Rhythm sequencer using Harvest and kept samples (5)">Flip</button>
+    <button data-tab="rebuild" title="Rebuild: a blank timeline. Put parts of the song, selections and samples together in a new order, then make it a song of its own (6)">Rebuild</button>
   </nav>
   <div class="spacer"></div>
   <div id="steps" class="steps"></div>
@@ -368,6 +369,69 @@
   </div>
 </section>
 
+<!-- FLIP SEQUENCER -->
+<section id="flip" class="screen hidden">
+  <div class="mbar">
+    <div class="transport">
+      <button id="flPlay" class="playbtn" title="Play / stop (space)">▶</button>
+    </div>
+    <div class="readout mono">
+      <span class="rpos"><b id="flBpm">—</b> <span class="dim">BPM</span></span>
+      <span class="dim" id="flKey">—</span>
+    </div>
+    <label class="fl-swing" title="Push even 16th notes late for groove">
+      <span class="dim tiny">SWING</span>
+      <input type="range" id="flSwing" min="0" max="60" step="1" value="18">
+      <span class="mono tiny" id="flSwingVal">18%</span>
+    </label>
+    <div class="spacer"></div>
+    <button id="flToArrange" class="btn" title="Send the Rhythm pattern to Arrange as a step lane (uses lanes with saved samples)">+ Send to Arrange</button>
+    <button id="flBounce" class="btn accent" title="Render this 1-bar loop to a WAV in Samples">Bounce to Samples</button>
+  </div>
+  <div class="flipwrap">
+    <aside class="panel flipPick">
+      <div class="sListHead">
+        <span class="k">HARVEST &amp; SAMPLES</span>
+        <div class="spacer"></div>
+        <button class="btn mini accent" id="flScan" title="Scan the song for clean hits, loops, bass, riffs and vocals">Scan song</button>
+      </div>
+      <div class="hFilt" id="flSrcFilt">
+        <button data-src="harvest" class="on">Harvest</button>
+        <button data-src="samples">Samples</button>
+      </div>
+      <div class="dim tiny" id="flTargetHint">Target lane: <b>KICK</b> — click Assign to load</div>
+      <div id="flPickList" class="hItems">
+        <span class="dim">Click <b>Scan song</b> or <b>Auto-Pull Harvest</b> to load sounds from this track.</span>
+      </div>
+    </aside>
+    <div class="panel flipMain">
+      <div class="fl-toolbar">
+        <div class="fl-modes" id="flModes">
+          <button class="fl-mode-btn" data-mode="melody">♫ Melody</button>
+          <button class="fl-mode-btn" data-mode="chords">🎹 Chords</button>
+          <button class="fl-mode-btn active" data-mode="rhythm">🥁 Rhythm</button>
+        </div>
+        <div class="fl-voice-badge hidden" id="flVoiceBadge" title="Toggle between assigned sample and built-in synth for pitched mode">
+          <span class="fl-src-tag synth" id="flVoiceTag">SYNTH</span>
+          <span class="tiny dim" id="flVoiceName">Built-in synth</span>
+        </div>
+        <div class="spacer"></div>
+        <button class="btn fl-pull-btn" id="flAutoPull" title="Auto-fill Rhythm hits (and Melody/Chords sample) from Harvest">✦ Auto-Pull Harvest</button>
+        <button class="btn fl-dice-btn" id="flDice" title="Generate a new pattern in the current mode">⚄ Randomize Pattern</button>
+        <button class="btn" id="flClear" title="Clear steps in the current mode">Clear</button>
+      </div>
+      <div class="fl-roll-wrap">
+        <div class="fl-drum-grid" id="flGrid"></div>
+        <div class="fl-vel-lane" id="flVel"></div>
+      </div>
+      <div class="dim tiny fl-hint" id="flHint">
+        Click cells to program Melody, Chords, or Rhythm · Drag VEL stems to sculpt groove · Click a lane name to target it for Harvest sounds
+      </div>
+      <div class="fl-status mono tiny dim" id="flStatus"></div>
+    </div>
+  </div>
+</section>
+
 <!-- JOB OVERLAY -->
 <div id="overlay" class="overlay hidden">
   <div class="ovbox">
@@ -398,5 +462,6 @@
 </div>
 <script src="/static/app.js"></script>
 <script src="/static/rebuild.js"></script>
+<script src="/static/flip.js"></script>
 </body>
 </html>

@@ -714,6 +714,24 @@ def delete_step_lane(pid: str, lid: str):
     return p.step_lanes()
 
 
+# ------------------------------------------------------------------ flip sequencer
+@app.get("/api/projects/{pid}/flip")
+def get_flip(pid: str):
+    p = get(pid)
+    return p.meta.get("flip") or {}
+
+
+@app.put("/api/projects/{pid}/flip")
+def put_flip(pid: str, body: dict):
+    with _edit_lock:
+        p = get(pid)
+        if not isinstance(body, dict):
+            raise HTTPException(400, "Invalid flip state")
+        p.meta["flip"] = body
+        p.save()
+        return {"ok": True}
+
+
 # ------------------------------------------------------------------ edit mode
 @app.get("/api/projects/{pid}/arranged.wav")
 def arranged_wav(pid: str):

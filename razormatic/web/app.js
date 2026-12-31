@@ -317,7 +317,8 @@ async function showHome() {
     const e = S.status;
     $("#engineStatus").innerHTML = [
       ["Rubber Band", e.rubberband, "pitch-locked warping", "brew install rubberband (varispeed fallback)"],
-      ["Demucs", e.demucs, "stem split", "not installed: one lane only"],
+      ["Stem Fission", e.stem_fission, "4-stem split (Meta)", e.demucs ? "not installed (Demucs fallback)" : "not installed: one lane only"],
+      ["Demucs", e.demucs, "6-stem & fallback", "not installed"],
       ["Split deeper", e.deeper, "kick / snare / hats, lead / backing vocals", "audio-separator not installed"],
       ["Audio out", e.player.available, "plays through the Mac", "browser playback"],
     ].map(([n, ok, yes, no]) => `<span class="${ok ? "ok" : "no"}">${ok ? "✓" : "–"} ${n}: ${ok ? yes : no}</span>`).join("");

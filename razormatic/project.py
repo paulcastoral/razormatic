@@ -954,7 +954,7 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin, RebuildMixin):
         return self.path(self.meta["source"])
 
     def run_process(self, do_stems: bool | str = True, progress=lambda p, m: None) -> None:
-        """Warp, then split stems. do_stems: False / True (fast) or a quality: fast, clean, six."""
+        """Warp, then split stems. do_stems: False / True (fast) or a quality: fast, clean, demucs, demucs_ft, six, inst."""
         a, g = self.meta["analysis"], self.meta["grid"]
         progress(0.01, "Loading")
         data = audio.load(self.playback_source())
@@ -992,7 +992,7 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin, RebuildMixin):
             except Exception as e:
                 log.warning("sections: %s", e)
         elif do_stems:
-            self.meta["out"]["stems_note"] = "Demucs isn't installed, so the track stays as one lane."
+            self.meta["out"]["stems_note"] = "Neither Stem Fission nor Demucs is installed, so the track stays as one lane."
         self.meta["stage"] = "ready"
         self.save()
         progress(1.0, "Ready")

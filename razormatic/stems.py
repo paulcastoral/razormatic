@@ -1,9 +1,11 @@
-"""Stem separation with Demucs, run on the M2's GPU when it can.
+"""Stem separation: Meta's Stem Fission (default) with Demucs fallback and 6-stem / DeFormer options.
 
-  fast   htdemucs      4 stems  (the default)
-  clean  htdemucs_ft   4 stems, cleaner, about 4x slower (four specialist models)
-  six    htdemucs_6s   6 stems: adds guitar and piano
-  inst   DeFormer      up to 12 instrument families (piano, keys, guitar, horns, strings ...), see instsep.py
+  fast       Stem Fission v1-Small  4 stems, fast on-device (falls back to Demucs htdemucs)
+  clean      Stem Fission v1-Large  4 stems, highest quality (falls back to Demucs htdemucs_ft)
+  demucs     htdemucs               4 stems (legacy basic Demucs)
+  demucs_ft  htdemucs_ft            4 stems, fine-tuned Demucs (4 specialist passes)
+  six        htdemucs_6s            6 stems: adds guitar and piano
+  inst       DeFormer               up to 12 instrument families (piano, keys, guitar, horns, strings ...), see instsep.py
 """
 from __future__ import annotations
 
@@ -13,15 +15,24 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import fissionsep
+
 log = logging.getLogger("razormatic")
 
 STEMS = ["drums", "bass", "vocals", "guitar", "acoustic", "piano", "keys", "horns", "strings", "mallets",
          "sitar", "fx", "other"]   # lane order
-QUALITY = {"fast": ("htdemucs", "Demucs"), "clean": ("htdemucs_ft", "Demucs fine-tuned"),
-           "six": ("htdemucs_6s", "Demucs 6-stem"), "inst": ("deformer", "DeFormer 12 instruments")}
+QUALITY = {
+    "fast": ("v1-Small", "Stem Fission Small"),
+    "clean": ("v1-Large", "Stem Fission Large"),
+    "demucs": ("htdemucs", "Demucs"),
+    "demucs_ft": ("htdemucs_ft", "Demucs fine-tuned"),
+    "six": ("htdemucs_6s", "Demucs 6-stem"),
+    "inst": ("deformer", "DeFormer 12 instruments"),
+}
+FISSION_FALLBACK = {"fast": "demucs", "clean": "demucs_ft"}
 
 
-def available() -> bool:
+def demucs_available() -> bool:
     try:
         import demucs  # noqa: F401
         return True
@@ -29,14 +40,25 @@ def available() -> bool:
         return False
 
 
+def available() -> bool:
+    return fissionsep.available() or demucs_available()
+
+
 def _separate(wav: Path, out_dir: Path, progress=lambda p, m: None, quality: str = "fast") -> dict[str, Path]:
     """Split `wav` into stem WAVs (drums / bass / vocals / other, plus guitar / piano for "six") in `out_dir`."""
     if quality == "inst":
         from . import cloudsep               # only ever on the cloud GPU: it's too heavy for the Mac
         return cloudsep.run(wav, out_dir, progress)
-    model, label = QUALITY.get(quality, QUALITY["fast"])
+    if quality in FISSION_FALLBACK:
+        if fissionsep.available():
+            model, _ = QUALITY[quality]
+            return fissionsep._run(wav, out_dir, progress, model=model)
+        fallback = FISSION_FALLBACK[quality]
+        log.info("stem-fission isn't installed; falling back to %s", QUALITY[fallback][1])
+        quality = fallback
+    model, label = QUALITY.get(quality, QUALITY["demucs"])
     out_dir.mkdir(parents=True, exist_ok=True)
-    bag = 4 if quality == "clean" else 1      # the fine-tuned model runs four passes, one per stem
+    bag = 4 if quality == "demucs_ft" else 1  # the fine-tuned model runs four passes, one per stem
     done = 0
     from .analyze import _device
 

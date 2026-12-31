@@ -142,7 +142,7 @@ def _cmd_stems(args):
     from .stems import separate
 
     out = Path(args.out or Path(args.file).with_name(Path(args.file).stem + " stems"))
-    files = separate(Path(args.file), out, progress=_progress)
+    files = separate(Path(args.file), out, progress=_progress, quality=args.quality)
     for k, v in files.items():
         print(f"  {k:<7} {v}")
 
@@ -165,9 +165,12 @@ def main(argv=None):
     c.add_argument("--bpm", type=float)
     c.add_argument("--out")
     c.set_defaults(fn=_cmd_warp)
-    d = sub.add_parser("stems", help="split into 4 stems")
+    d = sub.add_parser("stems", help="split into stems (Stem Fission by default)")
     d.add_argument("file")
     d.add_argument("--out")
+    d.add_argument("--quality", default="fast",
+                   choices=("fast", "clean", "demucs", "demucs_ft", "six", "inst"),
+                   help="fast=Stem Fission Small (default), clean=Stem Fission Large, demucs/demucs_ft=Demucs, six=6-stem, inst=DeFormer")
     d.set_defaults(fn=_cmd_stems)
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0].startswith("-") and argv[0] not in ("-h", "--help"):

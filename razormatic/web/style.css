@@ -731,18 +731,100 @@ input.big::-webkit-inner-spin-button,input.big::-webkit-outer-spin-button{-webki
 
 /* Dedicated DJS-1000 tab */
 .djswrap{flex:1;min-height:0;display:grid;grid-template-columns:250px minmax(0,1fr) 260px;gap:12px;padding:12px;overflow:hidden}
-.djsPick{display:flex;flex-direction:column;gap:10px;min-height:0;overflow:hidden;padding:10px}
-.djsPick .hItems{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:4px}
-.djsCenter{display:flex;flex-direction:column;gap:14px;min-height:0;padding:16px;overflow:auto;align-items:center}
-.djsCenter .padhead{width:100%;max-width:680px;display:flex;align-items:center;gap:8px}
-.djsGridWrap{width:100%;max-width:680px;display:grid;grid-template-columns:54px 1fr;gap:12px;align-items:center}
-.djsRowLabels{display:grid;grid-template-rows:repeat(4,1fr);height:100%;align-items:center}
+#djs .panel{background:var(--panel);border:1px solid var(--line);border-radius:10px}
+.djsPick{display:flex;flex-direction:column;gap:10px;min-height:0;overflow:hidden;padding:12px}
+.djsPick .hItems{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:5px}
+.djsCenter{display:flex;flex-direction:column;justify-content:center;gap:16px;min-height:0;padding:24px;overflow:auto;align-items:center}
+.djsCenter .padhead{width:100%;max-width:720px;display:flex;align-items:center;gap:8px}
+.djsCenter .padhead .k{font-size:11px;letter-spacing:.12em;color:#8b93a5;font-weight:700}
+.djsGridWrap{width:100%;max-width:720px;display:grid;grid-template-columns:56px 1fr;gap:14px;align-items:center}
+.djsRowLabels{display:grid;grid-template-rows:repeat(4,1fr);height:100%;align-items:center;gap:14px}
 .djsRowLabels span{font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;font-size:10px;letter-spacing:.12em;color:#7f8794;font-weight:700;text-align:right}
-.djsPadGrid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;width:100%}
-.djsPadGrid > *{aspect-ratio:1.15;border-radius:10px;position:relative;overflow:hidden}
-.djsPadGrid > *:nth-child(-n+4)::after{content:"";position:absolute;left:10px;right:10px;bottom:6px;height:3px;border-radius:2px;background:#e9794c;opacity:.85}
-.djsPadGrid > *:nth-child(n+5):nth-child(-n+8)::after{content:"";position:absolute;left:10px;right:10px;bottom:6px;height:3px;border-radius:2px;background:#f0b649;opacity:.85}
-.djsPadGrid > *:nth-child(n+9):nth-child(-n+12)::after{content:"";position:absolute;left:10px;right:10px;bottom:6px;height:3px;border-radius:2px;background:#a794e8;opacity:.85}
-.djsPadGrid > *:nth-child(n+13)::after{content:"";position:absolute;left:10px;right:10px;bottom:6px;height:3px;border-radius:2px;background:#57bda0;opacity:.85}
-.djsInspector{display:flex;flex-direction:column;gap:10px;padding:14px;min-height:0}
-.djsWriteBtn{height:38px;font-weight:700}
+#djs .padgrid.djsPadGrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;width:100%}
+#djs .pad{
+  width:100%;
+  height:auto;
+  aspect-ratio:1.15;
+  min-height:96px;
+  border-radius:12px;
+  padding:10px 12px;
+  font-size:13px;
+  font-weight:700;
+  color:#9aa1b0;
+  background:#1c1e24;
+  border:1px solid #2e323c;
+  box-shadow:none;
+  position:relative;
+  display:flex;
+  align-items:flex-start;
+  justify-content:flex-start;
+  transition:border-color 80ms ease,background 80ms ease,transform 60ms ease;
+}
+#djs .pad:hover{border-color:#4b5160;background:#22252d}
+#djs .pad:active{transform:scale(.98)}
+#djs .pad.sec0{--pc:#e9794c}
+#djs .pad.sec1{--pc:#f0b649}
+#djs .pad.sec2{--pc:#a794e8}
+#djs .pad.sec3{--pc:#57bda0}
+#djs .pad::after{
+  content:"";
+  position:absolute;
+  left:12px;
+  right:12px;
+  bottom:9px;
+  height:3px;
+  border-radius:2px;
+  background:var(--pc,#4b5160);
+  opacity:.78;
+}
+#djs .pad.full{
+  background:linear-gradient(170deg,color-mix(in srgb,var(--pc,#ff7a2e) 22%,#1c1e24),#1c1e24 72%);
+  border-color:color-mix(in srgb,var(--pc,#ff7a2e) 55%,#2e323c);
+  color:#e8e8ea;
+}
+#djs .pad.full::after{opacity:1;box-shadow:0 0 8px color-mix(in srgb,var(--pc,#ff7a2e) 55%,transparent)}
+#djs .pad.hit{
+  background:var(--pc,var(--accent));
+  color:#141518;
+  border-color:var(--pc,var(--accent));
+  box-shadow:0 0 22px color-mix(in srgb,var(--pc,var(--accent)) 55%,transparent);
+}
+#djs .pad .add{
+  position:absolute;
+  top:7px;
+  right:9px;
+  bottom:auto;
+  font-size:15px;
+  line-height:1;
+  color:#7f8794;
+  padding:2px 4px;
+  border-radius:4px;
+}
+#djs .pad .add:hover{color:#fff;background:rgba(255,255,255,.08)}
+#djs .pad em{
+  position:absolute;
+  left:10px;
+  right:10px;
+  bottom:20px;
+  font-style:normal;
+  font-size:12px;
+  font-weight:600;
+  color:#e8e8ea;
+  text-align:center;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  opacity:.95;
+}
+#djs .pad i{
+  position:absolute;
+  right:28px;
+  top:9px;
+  font-style:normal;
+  font-size:9px;
+  opacity:.65;
+}
+#djs .pad .padlib{position:absolute;left:10px;bottom:20px;right:auto;color:#ffd25a;font-size:11px}
+.djsInspector{display:flex;flex-direction:column;gap:12px;padding:16px;min-height:0}
+.djsInspector .phead{font-size:11px;letter-spacing:.12em;color:#8b93a5;font-weight:700}
+.djsWriteBtn{height:40px;font-weight:700}

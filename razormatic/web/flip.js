@@ -20,6 +20,8 @@
     ctx: null,
     master: null,
     bufCache: new Map(),
+    songBars: [],
+    songBarIdx: -1,
   };
 
   const CAMELOT_SCALE = {
@@ -790,6 +792,34 @@
     scheduleSave();
   }
 
+  async function copyPatternFromSong() {
+    if (!S.project) return;
+    let body = {};
+    if (FL.songBars.length > 0) {
+      FL.songBarIdx = (FL.songBarIdx + 1) % FL.songBars.length;
+      body = { bar: FL.songBars[FL.songBarIdx] };
+    }
+    setStatus("Analyzing drums from song…");
+    const res = await api("POST", `/api/projects/${S.project.id}/flip/drum-pattern`, body);
+    if (Array.isArray(res.candidate_bars) && res.candidate_bars.length) {
+      FL.songBars = res.candidate_bars;
+      const pos = FL.songBars.indexOf(res.bar);
+      FL.songBarIdx = pos >= 0 ? pos : 0;
+    }
+    res.steps.forEach((row, i) => {
+      if (FL.drumLanes[i]) FL.drumLanes[i].steps = row.map(Boolean);
+    });
+    if (Array.isArray(res.velocities) && res.velocities.length === 16) {
+      FL.velocities = res.velocities.map((v) => Math.max(10, Math.min(100, Math.round(v))));
+    }
+    FL.mode = "rhythm";
+    scheduleSave();
+    renderRoll();
+    const srcLabel = res.source === "drums" ? "drums stem" : "full mix";
+    const more = FL.songBars.length > 1 ? ` · click again for another bar (${FL.songBarIdx + 1}/${FL.songBars.length})` : "";
+    setStatus(`Copied drum pattern from bar ${res.bar_display}/${res.total_bars} (${srcLabel})${more}`);
+  }
+
   function wire() {
     $("#flPlay").onclick = () => (FL.playing ? stopPlay() : startPlay());
     $("#flSwing").oninput = (e) => {
@@ -822,6 +852,7 @@
       renderPicker();
     };
     $("#flAutoPull").onclick = () => autoPullHarvest().catch((e) => setStatus(e.message || String(e)));
+    $("#flCopySong").onclick = () => copyPatternFromSong().catch((e) => setStatus(`Copy failed: ${e.message || e}`));
     $("#flDice").onclick = randomize;
     $("#flClear").onclick = clearMode;
     $("#flBounce").onclick = () => bounceLoop().catch((e) => setStatus(`Bounce failed: ${e.message || e}`));
@@ -834,6 +865,8 @@
       stopPlay();
       FL.pid = S.project.id;
       FL.bufCache.clear();
+      FL.songBars = [];
+      FL.songBarIdx = -1;
       const saved = await api("GET", `/api/projects/${S.project.id}/flip`).catch(() => ({}));
       applyState(saved || {});
     }

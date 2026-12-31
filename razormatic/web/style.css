@@ -670,3 +670,5 @@ input.big::-webkit-inner-spin-button,input.big::-webkit-outer-spin-button{-webki
 .fl-vel-stem::after{content:"";position:absolute;top:-3px;left:-3px;width:8px;height:8px;border-radius:50%;background:#fff;box-shadow:0 0 6px rgba(255,255,255,.45)}
 .fl-hint{margin-top:2px}
 .fl-status{min-height:16px}
+.fl-copy-btn{border-color:#e9794c;color:#ffab84;background:rgba(233,121,76,.12)}
+.fl-copy-btn:hover{background:rgba(233,121,76,.22);color:#fff}

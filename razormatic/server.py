@@ -732,6 +732,28 @@ def put_flip(pid: str, body: dict):
         return {"ok": True}
 
 
+@app.post("/api/projects/{pid}/flip/drum-pattern")
+def flip_drum_pattern(pid: str, body: dict | None = None):
+    """Extract a 1-bar 16-step drum pattern from the drums stem (or mix) locked to BPM/bar 1."""
+    from .flip_pattern import extract_drum_pattern
+
+    p = get(pid)
+    out = p.meta.get("out")
+    if not out:
+        raise HTTPException(400, "Warp the track first")
+    files = p.lane_files()
+    source = "drums" if "drums" in files else "mix"
+    y = p.lane_array("drums") if source == "drums" else p.arranged_mix()
+    bar = (body or {}).get("bar")
+    try:
+        res = extract_drum_pattern(y, audio.SR, float(out["bpm"]), float(out["bar1"]),
+                                   bar=None if bar is None else int(bar))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    res["source"] = source
+    return res
+
+
 # ------------------------------------------------------------------ edit mode
 @app.get("/api/projects/{pid}/arranged.wav")
 def arranged_wav(pid: str):

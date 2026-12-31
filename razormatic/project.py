@@ -980,6 +980,7 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin, RebuildMixin):
         do_stems = bool(do_stems) and quality != "none"
         if do_stems and stems_mod.available():
             shutil.rmtree(self.path("stems"), ignore_errors=True)        # old stems and deeper splits
+            self.path("harvest.json").unlink(missing_ok=True)            # stale timestamps after re-split
             files = stems_mod.separate(self.path("warped.wav"), self.path("stems"),
                                        progress=lambda p, m: progress(0.2 + p * 0.7, m), quality=quality)
             self.meta["out"]["stems_quality"] = quality
@@ -1149,7 +1150,21 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin, RebuildMixin):
         vlane = "vocals" if "vocals" in files else "vocals.lead" if "vocals.lead" in files else None
         vocals = harvest_mod.find_vocals(self.lane_array(vlane) if vlane else None, vlane or "", o["bpm"], o["bar1"])
         progress(1.0, "Done")
-        return json.loads(json.dumps({"hits": hits, "loops": loops, "riffs": riffs, "vocals": vocals, "mixed": mixed}, default=float))
+        result = json.loads(json.dumps({"hits": hits, "loops": loops, "riffs": riffs, "vocals": vocals, "mixed": mixed}, default=float))
+        self.path("harvest.json").write_text(json.dumps(result))
+        return result
+
+    def saved_harvest(self) -> dict | None:
+        f = self.path("harvest.json")
+        if not f.exists():
+            return None
+        try:
+            data = json.loads(f.read_text())
+            if isinstance(data, dict) and "hits" in data:
+                return data
+        except Exception as e:
+            log.warning("harvest.json: %s", e)
+        return None
 
     def split_deeper(self, lane: str, progress=lambda p, m: None) -> list[str]:
         """Split a stem lane into parts (drums -> kick / snare / ..., vocals -> lead / backing)."""

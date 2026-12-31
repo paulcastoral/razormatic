@@ -372,6 +372,15 @@ async function openProject(id) {
     S.project = await api("GET", `/api/projects/${id}`);
   }
   S.status = S.status || (await api("GET", "/api/status"));
+  try {
+    const saved = await api("GET", `/api/projects/${id}/harvest`);
+    if (saved && Array.isArray(saved.hits)) {
+      HV.items = saved;
+      const n = hvAll().length;
+      const msg = $("#sKitMsg");
+      if (msg && n) msg.textContent = `Loaded saved scan: ${saved.hits.length} hits, ${saved.loops.length} loops, ${saved.riffs.length} riffs & notes, ${saved.vocals.length} vocal phrases`;
+    }
+  } catch (e) { /* no saved harvest yet */ }
   if (S.project.stage === "ready") return showMain();
   return showGrid();
 }

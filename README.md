@@ -13,9 +13,11 @@ cd razormatic
 uv run razormatic                # opens in its own window (--browser for a tab)
 ```
 
-The first run takes a few minutes. uv installs Python 3.12, PyTorch, Beat This!
-and Demucs, and the first analysis and stem split each download a model (~80 MB
-each). After that, everything works offline except the optional Instruments split.
+The first run takes a few minutes. uv installs Python 3.12, PyTorch, Beat This!,
+[Stem Fission](https://github.com/facebookresearch/stem-fission) and Demucs. The first analysis downloads
+Beat This! (~80 MB), and the first 4-stem split downloads Stem Fission (`v1-Small` ~1.8 GB for **Fast · 4**,
+or `v1-Large` ~4.1 GB for **Clean · 4**; both MIT-licensed, cached in `~/.cache/torch/hub/checkpoints`).
+After that, everything works offline except the optional Instruments split.
 
 **Instruments (12-stem split, optional).** The Grid tab's **Instruments** option, and **⇣** on
 the Other lane, use Meta's [DeFormer](https://github.com/facebookresearch/DeFormer) to split a
@@ -83,7 +85,7 @@ Projects live in `~/Razormatic/projects/<track>/`: the source, `warped.wav`, `st
 ```sh
 uv run razormatic analyze track.wav     # tempo, bar 1, drift, key
 uv run razormatic warp track.wav        # writes "track (Razor grid).wav"
-uv run razormatic stems track.wav       # drums / bass / vocals / other
+uv run razormatic stems track.wav       # drums / bass / vocals / other (Stem Fission; --quality clean for Large)
 uv run pytest                           # engine tests on a synthetic drifting track
 ```
 
@@ -96,7 +98,7 @@ uv run pytest                           # engine tests on a synthetic drifting t
 | Grid | straight-line fit through every beat, rounded to a clean BPM | |
 | Key | harmonic part of the track → chroma → Krumhansl key profiles, top 3 | |
 | Warp | Rubber Band time-map: every beat moved onto its grid line, pitch locked | varispeed (drift under 1% moves pitch a few cents) |
-| Stems | Demucs `htdemucs`, run after warping so stems sit on the grid | one full-track lane |
+| Stems | Meta [Stem Fission](https://github.com/facebookresearch/stem-fission) (`v1-Small` / `v1-Large`), run after warping so stems sit on the grid | Demucs `htdemucs` / `htdemucs_ft`, or one full-track lane |
 | Playback | Python plays through the Mac's audio output, with the same mixer as Render | browser plays `warped.wav` |
 | Waveforms | rekordbox-style: lows red, mids green, highs blue | |
 

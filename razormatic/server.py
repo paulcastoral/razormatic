@@ -71,7 +71,9 @@ def get(pid: str) -> Project:
 # ------------------------------------------------------------------ api
 @app.get("/api/status")
 def status():
-    return {"rubberband": have_rubberband(), "demucs": stems_mod.available(), "deeper": deepsep.available(),
+    return {"rubberband": have_rubberband(), "demucs": stems_mod.demucs_available(),
+            "stem_fission": stems_mod.fissionsep.available(),
+            "deeper": deepsep.available(),
             "instruments": True, "labeler": labeler.available(),
             "structure": _structure_ok(),
             "player": player().status()}

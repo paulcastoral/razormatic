@@ -3,7 +3,7 @@ name = "razormatic"
 version = "0.1.0"
 description = "Rework machine for songs: grid-locked warping, stems, lanes and mastering. Runs locally on a Mac."
 readme = "README.md"
-requires-python = ">=3.10,<3.13"
+requires-python = ">=3.11,<3.13"
 dependencies = [
     "numpy>=1.26",
     "scipy>=1.11",
@@ -16,7 +16,9 @@ dependencies = [
     "python-multipart>=0.0.9",
     # Beat & downbeat tracking (falls back to librosa if missing)
     "beat-this>=1.0",
-    # Stem separation (Razormatic still works without stems if missing)
+    # Stem Fission (Meta, MIT): state-of-the-art 4-stem separation (vocals / drums / bass / other)
+    "stem-fission @ git+https://github.com/facebookresearch/stem-fission",
+    # Demucs: 6-stem split and fallback if Stem Fission isn't installed
     "demucs>=4.0.1",
     # More / deeper stems: 6 stems, Demucs fine-tuned, drums -> kick / snare / hats, lead / backing vocals
     "audio-separator>=0.49",

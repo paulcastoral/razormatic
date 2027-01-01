@@ -23,7 +23,7 @@ const Sound = {
   shotOn() { const x = this.shot; return !!x && (x.audio ? !x.audio.paused && !x.audio.ended : performance.now() < x.until); },
   on() { return P.playing || SPlay.playing || !!AU.it || WP.playing || this.shotOn(); },
   only(who) {
-    if (who !== "song" && P.playing) { if (STM.hearing) stopHearing(); else P.stop(); if (S.screen === "grid") P.click(false); updatePlayButtons(); }
+    if (who !== "song" && P.playing) { P.stop(); if (S.screen === "grid") P.click(false); updatePlayButtons(); }
     if (who !== "sample" && SPlay.playing) SPlay.stop();
     if (who !== "audition" && AU.it) stopAudition();
     if (who !== "warp" && WP.playing) stopWarpPreview();
@@ -357,7 +357,7 @@ const alertErr = (e) => alert(`Razormatic: ${e.message || e}`);
 async function openProject(id) {
   const p = await api("GET", `/api/projects/${id}`);
   if (!S.project || S.project.id !== id) {        // another song: nothing selected in the last one applies
-    STM.sel = null; STM.view = null; STM.hearing = null; STM.tray = []; SE.n = null; SE.list = [];
+    SE.n = null; SE.list = [];
     SM.sid = null; SM.data = null; SM.params = {}; SM.ctxView = null; SM.ctxPick = null; if (SM.saveNow) SM.saveNow().catch(() => {});
     if (S.edit) setEditMode(false);
     S.clipPeaks = {}; setClipSel([]);
@@ -386,12 +386,15 @@ async function openProject(id) {
 }
 
 function setScreen(name) {
+  if (name === "stems") name = "grid";
   if (name !== "grid" && WP.playing) stopWarpPreview();       // or it keeps looping under the next tab
-  if (name !== "stems" && STM.hearing) stopHearing();
   if (name !== "samp" && SM.open) { SM.open = false; SPlay.stop(); stopAudition(true); }
   if (name !== "flip" && typeof flipStop === "function") flipStop();
   S.screen = name;
-  ["home", "grid", "main", "stems", "samp", "flip", "djs", "rebuild"].forEach((n) => $(`#${n}`).classList.toggle("hidden", n !== name));
+  ["home", "grid", "main", "samp", "flip", "djs", "rebuild"].forEach((n) => {
+    const el = $(`#${n}`);
+    if (el) el.classList.toggle("hidden", n !== name);
+  });
   const ready = !!(S.project && S.project.out && S.project.stage === "ready");
   $("#tabs").classList.toggle("hidden", name === "home");
   $$("#tabs button").forEach((b) => {
@@ -400,13 +403,13 @@ function setScreen(name) {
   });
   $("#steps").classList.toggle("hidden", ready || name === "home");
 }
-// tabs: Grid · Arrange · Stems · Sampler · Flip · DJS · Rebuild (keys 1–7)
+// tabs: Grid · Arrange · Sampler · Flip · DJS · Rebuild (keys 1–6)
 async function showTab(tab) {
+  if (tab === "stems") tab = "grid";
   if (!S.project || tab === S.screen) return;
   if (tab === "grid") { P.stop(true); SPlay.stop(); return showGrid(); }
   if (S.project.stage !== "ready") return;
   if (tab === "main") return showMain();
-  if (tab === "stems") return openStems();
   if (tab === "samp") return openSampler();
   if (tab === "flip") return openFlip();
   if (tab === "djs") return openDjs();
@@ -427,6 +430,33 @@ async function showGrid() {
   S.waves.source = await api("GET", `/api/projects/${p.id}/file/wave_source.json`);
   $("#gName").textContent = p.name;
   $("#gMeta").textContent = `${fmtTime(a.duration)} · beats via ${a.beat_engine}`;
+  const engSel = $("#gBeatEngine");
+  if (engSel) {
+    api("GET", "/api/settings").then((st) => {
+      if (st && st.beat_engine) engSel.value = st.beat_engine;
+    }).catch(() => {});
+    engSel.onchange = () => {
+      api("PATCH", "/api/settings", { beat_engine: engSel.value }).catch(alertErr);
+    };
+  }
+  const reBtn = $("#gReanalyze");
+  if (reBtn) {
+    reBtn.onclick = async () => {
+      const eng = engSel ? engSel.value : undefined;
+      try {
+        reBtn.disabled = true;
+        if (eng) await api("PATCH", "/api/settings", { beat_engine: eng });
+        const { job } = await api("POST", `/api/projects/${p.id}/analyze`, eng ? { engine: eng } : {});
+        await runJob(job, `Re-analyzing ${p.name}`);
+        S.project = await api("GET", `/api/projects/${p.id}`);
+        await showGrid();
+      } catch (e) {
+        alertErr(e);
+      } finally {
+        reBtn.disabled = false;
+      }
+    };
+  }
   const kc = a.keys[0] ? Math.round(a.keys[0].confidence * 100) : 0;
   $("#gChecks").innerHTML = [
     ["Read file", "done"], [`Beats (${a.beats.length})`, "done"], ["Downbeats & bar 1", "check →", true],
@@ -1339,8 +1369,7 @@ function tick() {
     $("#mPos").textContent = `${Math.floor(beat / 4) + 1}.${((beat % 4) + 4) % 4 + 1}`;
     $("#mTime").textContent = `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, "0")}`;
     stepPlayhead(t);
-  } else if (S.screen === "stems" && S.project && S.project.out) stemsTick(t);
-  else if (S.screen === "rebuild" && S.project && S.project.out) rbTick(t);
+  } else if (S.screen === "rebuild" && S.project && S.project.out) rbTick(t);
   if (P.fallback && P.playing && $("#fallbackAudio").paused) { P.playing = false; updatePlayButtons(); }
   if (P.fallback && P.loopR && P.playing) {
     const au = $("#fallbackAudio"), [a, b] = P.loopR, t = au.currentTime;
@@ -1361,13 +1390,12 @@ document.addEventListener("keydown", async (e) => {
   if (!$("#bankDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#bankDlg").classList.add("hidden"); return; }
   if (!$("#libDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#libDlg").classList.add("hidden"); return; }
   if (e.code === "Escape" && S.screen === "main" && S.range) { setRange(null); return; }
-  if (S.project && S.screen !== "home" && !e.metaKey && !e.ctrlKey && !e.altKey && ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7"].includes(e.code)) {
-    showTab({ Digit1: "grid", Digit2: "main", Digit3: "stems", Digit4: "samp", Digit5: "flip", Digit6: "djs", Digit7: "rebuild" }[e.code]).catch(alertErr); return;
+  if (S.project && S.screen !== "home" && !e.metaKey && !e.ctrlKey && !e.altKey && ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6"].includes(e.code)) {
+    showTab({ Digit1: "grid", Digit2: "main", Digit3: "samp", Digit4: "flip", Digit5: "djs", Digit6: "rebuild" }[e.code]).catch(alertErr); return;
   }
-  if ((S.screen === "main" || S.screen === "stems") && (e.code === "BracketLeft" || e.code === "BracketRight") && !e.metaKey && !e.ctrlKey) {
+  if (S.screen === "main" && (e.code === "BracketLeft" || e.code === "BracketRight") && !e.metaKey && !e.ctrlKey) {
     e.preventDefault(); jumpCue(e.code === "BracketRight" ? 1 : -1); return;
   }
-  if (S.screen === "stems") { stemsKey(e); return; }
   if (S.screen === "flip") { if (typeof flipKey === "function") flipKey(e); return; }
   if (S.screen === "rebuild") { rbKey(e); return; }
   if (S.screen === "samp") {
@@ -3596,234 +3624,6 @@ $("#hScan").onclick = () => scanHarvest().catch(alertErr);
 $("#hKeepBest").onclick = () => keepBest().catch(alertErr);
 $$("#hFilt button").forEach((b) => (b.onclick = () => { HV.filt = b.dataset.k; renderHarvest(); drawCtx(); }));
 
-// ------------------------------------------------------------ Stems tab: lanes stacked, select, keep into the tray
-const STM = { view: null, sel: null, tray: [], fresh: new Set(), hearing: null };
-function stemRows() {
-  const o = S.project.out, stems = o.stems && o.stems.length ? o.stems : [];
-  return ["mix", ...stems];
-}
-function stView() {
-  const T = arrTotal(), v = STM.view;
-  if (!v) return [0, T];
-  const len = Math.max(240 / S.project.out.bpm, Math.min(T, v[1] - v[0])), a = Math.max(0, Math.min(T - len, v[0]));
-  return [a, a + len];
-}
-async function openStems() {
-  if (S.loaded !== S.project.id) await showMain();
-  setScreen("stems"); steps(4);
-  await P.load("mix");
-  await loadLib();
-  buildStemRows();
-  await loadTray();
-  requestAnimationFrame(drawStems);
-}
-function buildStemRows() {
-  const box = $("#stLanes");
-  box.innerHTML = stemRows().map((n) => {
-    const child = n.includes("."), has = !!S.lanes[n];
-    return `<div class="strow${child ? " child" : ""}" data-lane="${esc(n)}">
-      <div class="sthead"><span class="sw" style="background:${laneColor(n)}"></span><span class="nm" title="${esc(laneLabelOf(n))}">${esc(child ? stemName(n.split(".")[1]) : laneTitle(n))}</span>
-        ${DEEPER[n] && !(S.project.out.split || {})[n] && S.status && (n === "other" ? S.status.instruments : S.status.deeper) ? `<button class="ms deep" title="Split deeper: ${esc(DEEPER[n])}">⇣</button>` : ""}
-        ${libOf("stem", n) ? `<button class="ms lib in" title="In the library: ${esc(libOf("stem", n).tags.join(", ") || "no tags")}. Click to show it in Finder.">★</button>`
-          : `<button class="ms lib" title="Add this whole stem to the library (CLAP tags it)">＋</button>`}
-        ${has ? `<button class="ms mute" title="Mute">M</button><button class="ms solo" title="Solo">S</button>` : ``}</div>
-      <div class="canvaswrap"></div></div>`;
-  }).join("");
-  $$("#stLanes .strow").forEach((row) => {
-    const n = row.dataset.lane, st = S.lanes[n];
-    if (st) {
-      row.querySelector(".mute").onclick = () => { st.mute = !st.mute; P.lane(n, st); stemStates(); };
-      row.querySelector(".solo").onclick = () => { st.solo = !st.solo; P.lane(n, st); stemStates(); };
-    }
-    const lb = row.querySelector(".lib");
-    if (lb) lb.onclick = () => {
-      const it = libOf("stem", n);
-      if (it) api("POST", "/api/library/reveal", { path: it.lib_path }).catch(alertErr);
-      else addToLib([{ kind: "stem", ref: n }], `the ${laneLabelOf(n)} stem`).catch(alertErr);
-    };
-    const deep = row.querySelector(".deep");
-    if (deep) deep.onclick = () => splitDeeper(n).then(openStems).catch(alertErr);
-    attachStemDrag(row.querySelector(".canvaswrap"), n);
-  });
-  stemStates();
-}
-function stemStates() {
-  const solo = Object.values(S.lanes).some((v) => v.solo);
-  $$("#stLanes .strow").forEach((row) => {
-    const v = S.lanes[row.dataset.lane];
-    row.classList.toggle("sel", !!STM.sel && STM.sel.lane === row.dataset.lane);
-    if (!v) { row.classList.toggle("off", solo); return; }
-    row.querySelector(".mute").classList.toggle("on", v.mute);
-    row.querySelector(".solo").classList.toggle("on", v.solo);
-    row.classList.toggle("off", solo ? !v.solo : v.mute);
-  });
-}
-function drawStems() {
-  if (S.screen !== "stems") return;
-  const o = S.project.out, [a, b] = stView();
-  drawGridLines(layer($("#stRuler"), "g"), a, b, o.bpm, o.bar1, { labels: true, soft: true });
-  const hv = HV.items ? hvAll() : [];
-  $$("#stLanes .strow").forEach((row) => {
-    const n = row.dataset.lane, wrap = row.querySelector(".canvaswrap");
-    drawSpectral(layer(wrap, "w"), S.waves[n] || S.waves.mix, a, b, { map: (t) => arrMap(t, n) });
-    const g = layer(wrap, "g");
-    drawGridLines(g, a, b, o.bpm, o.bar1, { soft: true });
-    const { ctx, w, h } = fit(layer(wrap, "o"));
-    const x = (t) => ((t - a) / (b - a)) * w;
-    for (const it of hv) if (it.lane === n) { ctx.fillStyle = HV_COL[it.kind]; ctx.fillRect(x(it.t0), h - 4, Math.max(2, x(it.t1) - x(it.t0)), 3); }
-    for (const smp of STM.tray) if (smp.lane === n && smp.t1 > smp.t0) {       // where tray samples came from
-      ctx.fillStyle = STM.fresh.has(smp.id) ? "#5fd38a" : "rgba(196,162,255,.7)"; ctx.fillRect(x(smp.t0), 0, Math.max(2, x(smp.t1) - x(smp.t0)), 3);
-    }
-    wrap.querySelectorAll(".stselbox").forEach((el) => el.remove());
-    if (STM.sel && STM.sel.lane === n) {
-      const el = document.createElement("div");
-      el.className = "stselbox"; el.draggable = !STM.dragging;
-      if (STM.dragging) el.style.pointerEvents = "none";
-      el.style.left = `${((STM.sel.t0 - a) / (b - a)) * 100}%`; el.style.width = `${((STM.sel.t1 - STM.sel.t0) / (b - a)) * 100}%`;
-      el.title = "Drag down into the tray to keep it";
-      el.ondragstart = (e) => { e.dataTransfer.setData("text/x-stemsel", "1"); e.dataTransfer.effectAllowed = "copy"; };
-      wrap.appendChild(el);
-    }
-  });
-  stemSelBar();
-}
-function stSnap(t, free) {
-  if (free) return t;
-  const o = S.project.out, [a, b] = stView(), per = 60 / o.bpm;
-  const step = (b - a) / per > 64 ? per : per / 4;           // beats when zoomed out, 16ths when zoomed in
-  return o.bar1 + Math.round((t - o.bar1) / step) * step;
-}
-function attachStemDrag(wrap, lane) {
-  wrap.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0 || e.target.classList.contains("stselbox")) return;
-    wrap.setPointerCapture(e.pointerId);
-    STM.dragging = true;
-    const r = wrap.getBoundingClientRect(), [a, b] = stView(), T = arrTotal();
-    const tAt = (cx) => Math.max(0, Math.min(T, a + ((cx - r.left) / r.width) * (b - a)));
-    const t0 = stSnap(tAt(e.clientX), e.altKey);
-    let moved = false;
-    const move = (ev) => {
-      const t1 = stSnap(tAt(ev.clientX), ev.altKey || e.altKey);
-      if (Math.abs(ev.clientX - e.clientX) > 3) moved = true;
-      if (!moved) return;
-      STM.sel = { lane, t0: Math.min(t0, t1), t1: Math.max(t0, t1) };
-      if (STM.sel.t1 - STM.sel.t0 < 0.02) STM.sel = null;
-      stemStates(); drawStems();
-    };
-    const up = (ev) => {
-      wrap.removeEventListener("pointermove", move); wrap.removeEventListener("pointerup", up); wrap.removeEventListener("pointercancel", up);
-      STM.dragging = false; drawStems();
-      if (!moved) {        // a click: move the playhead there, and drop the selection
-        STM.sel = null; stopHearing(); stemStates(); drawStems();
-        P.seek(tAt(ev.clientX)).catch(() => {});
-      } else if (STM.sel && STM.hearing) hearSel(STM.hearing === "all");   // follow the new selection while hearing
-    };
-    wrap.addEventListener("pointermove", move); wrap.addEventListener("pointerup", up); wrap.addEventListener("pointercancel", up);
-  });
-  wrap.addEventListener("wheel", (e) => {
-    e.preventDefault();
-    const r = wrap.getBoundingClientRect(), [a, b] = stView(), T = arrTotal();
-    if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
-      const d = ((e.shiftKey ? e.deltaY : e.deltaX) / r.width) * (b - a);
-      STM.view = [a + d, b + d];
-    } else {
-      const c = a + ((e.clientX - r.left) / r.width) * (b - a), f = Math.exp(e.deltaY * (e.ctrlKey ? 0.01 : 0.002));
-      const len = Math.min(T, (b - a) * f);
-      STM.view = len >= T - 1e-6 ? null : [c - (c - a) * (len / (b - a)), c - (c - a) * (len / (b - a)) + len];
-    }
-    if (STM.view) STM.view = stView();
-    drawStems();
-  }, { passive: false });
-}
-function stemSelBar() {
-  const bar = $("#stSelBar"), sel = STM.sel;
-  bar.classList.toggle("hidden", !sel);
-  if (!sel) return;
-  const o = S.project.out, beats = (sel.t1 - sel.t0) / (60 / o.bpm);
-  $("#stSelInfo").textContent = `${laneLabelOf(sel.lane)} · ${barPos(sel.t0)} · ${beats >= 1 ? `${+beats.toFixed(2)} beats` : `${Math.round((sel.t1 - sel.t0) * 1000)} ms`}`;
-  $("#stHear").classList.toggle("on", STM.hearing === "lane");
-  $("#stHearAll").classList.toggle("on", STM.hearing === "all");
-}
-// hear the selection, looped, through the song player (one lane soloed, or everything)
-function hearSel(all) {
-  const sel = STM.sel;
-  if (!sel) return;
-  Sound.only("song");
-  STM.hearing = all ? "all" : "lane";
-  P.setLoop([sel.t0, sel.t1], all || sel.lane === "mix" ? null : sel.lane);
-  P.seek(sel.t0).then(() => P.playing ? null : P.play()).then(() => { updatePlayButtons(); stemSelBar(); }).catch(alertErr);
-}
-function stopHearing() {
-  if (!STM.hearing) return;
-  STM.hearing = null; P.setLoop(null); P.stop(); updatePlayButtons(); stemSelBar();
-}
-async function keepSel(open) {
-  const sel = STM.sel;
-  if (!sel) return;
-  stopHearing();
-  const res = await api("POST", `/api/projects/${S.project.id}/samples`, { lane: sel.lane, t0: sel.t0, t1: sel.t1 });
-  STM.fresh.add(res.sample.id);
-  if (open) { SM.sid = res.sample.id; await openSampler(res.sample.id); return res.sample; }
-  await loadTray();
-  drawStems();
-  flash(`Kept ${shortName(res.sample.name)}`);
-  return res.sample;
-}
-async function loadTray() {
-  const r = await api("GET", `/api/projects/${S.project.id}/samples`);
-  STM.tray = r.samples;
-  const box = $("#stTrayItems");
-  $("#stTrayHint").classList.toggle("hidden", r.samples.length > 3);
-  box.innerHTML = r.samples.map((x) => `<button class="tchip${STM.fresh.has(x.id) ? " new" : ""}" data-sid="${x.id}" title="${esc(x.name)} · ${esc(x.label)} · click plays · double-click opens in the Sampler">
-    <i style="background:${laneColor(x.lane === "import" ? "samples" : x.lane || "samples")}"></i><b>${libStar("sample", x.id)}${esc(shortName(x.name))}</b><small>${esc(libTags("sample", x.id, x.tags).slice(0, 3).join(" · ") || x.label)}</small></button>`).join("");
-  $$("#stTrayItems .tchip").forEach((b) => {
-    b.onclick = () => trayPlay(b.dataset.sid).catch(alertErr);
-    b.ondblclick = () => openSampler(b.dataset.sid).catch(alertErr);
-  });
-}
-async function trayPlay(sid) {
-  await Sound.once({ sid }, sUrl(`${sid}_preview.wav`));
-}
-function stemsTick(t) {
-  const head = $("#stHead"), [a, b] = stView(), rows = $("#stLanes");
-  const o = S.project.out, per = 60 / o.bpm, beat = Math.floor((t - o.bar1) / per);
-  $("#stPos").textContent = `${Math.floor(beat / 4) + 1}.${((beat % 4) + 4) % 4 + 1}`;
-  $("#stPlay").textContent = P.playing ? "■" : "▶";
-  $("#stPlay").classList.toggle("on", P.playing);
-  if (P.playing && STM.view && !STM.hearing && (t > b || t < a)) { STM.view = [t, t + (b - a)]; STM.view = stView(); drawStems(); }
-  const lanesW = rows.clientWidth - 170;
-  if (t < a || t > b || lanesW <= 0) { head.style.display = "none"; return; }
-  head.style.display = "block"; head.style.left = `${170 + ((t - a) / (b - a)) * lanesW}px`;
-}
-function stemsKey(e) {
-  if (e.code === "Space") {
-    e.preventDefault();
-    if (STM.hearing || P.playing) { stopHearing(); P.stop(); updatePlayButtons(); return; }
-    if (STM.sel) hearSel(false); else P.play().then(updatePlayButtons);
-  } else if (e.code === "Enter" && STM.sel) { e.preventDefault(); keepSel(false).catch(alertErr); }
-  else if (e.code === "Escape") { STM.sel = null; stopHearing(); stemStates(); drawStems(); }
-  else if (e.code === "KeyR" && STM.sel && !e.metaKey && !e.ctrlKey) $("#stToRb").click();
-}
-$("#stPlay").onclick = () => {
-  if (P.playing) { stopHearing(); P.stop(); updatePlayButtons(); } else P.play().then(updatePlayButtons);
-};
-$("#stHear").onclick = () => (STM.hearing === "lane" ? stopHearing() : hearSel(false));
-$("#stHearAll").onclick = () => (STM.hearing === "all" ? stopHearing() : hearSel(true));
-$("#stKeep").onclick = () => keepSel(false).catch(alertErr);
-$("#stToRb").onclick = () => { if (STM.sel) rbAddSong([{ lane: STM.sel.lane, t0: STM.sel.t0, t1: STM.sel.t1 }]).catch(alertErr); };
-$("#stToSampler").onclick = () => keepSel(true).catch(alertErr);
-$("#stClear").onclick = () => { STM.sel = null; stopHearing(); stemStates(); drawStems(); };
-$("#stFit").onclick = () => { STM.view = null; drawStems(); };
-$("#stUnsolo").onclick = () => {
-  for (const [n, v] of Object.entries(S.lanes)) if (v.solo || v.mute) { v.solo = false; v.mute = false; P.lane(n, v); }
-  stemStates();
-};
-const tray = $("#stTray");
-tray.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("text/x-stemsel")) { e.preventDefault(); tray.classList.add("drop"); } });
-tray.addEventListener("dragleave", () => tray.classList.remove("drop"));
-tray.addEventListener("drop", (e) => { e.preventDefault(); tray.classList.remove("drop"); keepSel(false).catch(alertErr); });
-window.addEventListener("resize", () => { if (S.screen === "stems") drawStems(); });
-
 // ------------------------------------------------------------ library: add on demand, smart tags
 // Nothing goes in by itself: a sample, the pads or a stem is added when you ask, CLAP tags it,
 // and it's hard-linked into ~/Razormatic/library/<Stem>/<BPM range>/<Tag>/.
@@ -3874,7 +3674,6 @@ async function removeFromLib(it) {
 }
 function libChanged() {
   if (SM.open) { renderSampler(); }
-  if (S.screen === "stems") { buildStemRows(); loadTray().catch(() => {}); drawStems(); }
 }
 // the row under the sample's name: library state and its tags (click × to drop one, type to add)
 function renderLibRow() {
@@ -3910,12 +3709,6 @@ $("#sPadsLib").onclick = () => {
 };
 $("#libFolder").onclick = () => api("POST", "/api/library/reveal", {}).catch(alertErr);
 $("#libVocab").onclick = () => api("POST", "/api/library/reveal", { vocab: true }).then((r) => flash(`Tag list: ${r.path}`)).catch(alertErr);
-$("#stKeepLib").onclick = async () => {
-  const sel = STM.sel;
-  if (!sel) return;
-  const kept = await keepSel(false);
-  if (kept) await addToLib([{ kind: "sample", ref: kept.id }], "the sample");
-};
 
 // ------------------------------------------------------------ import a folder of samples into the library
 async function openLibImport() {

@@ -14,11 +14,10 @@
   <nav id="tabs" class="tabs hidden">
     <button data-tab="grid" title="Grid check: bar 1, tempo, warp and stems (1)">Grid</button>
     <button data-tab="main" title="Arrange: lanes, edits, steps and export (2)">Arrange</button>
-    <button data-tab="stems" title="Stems: every stem and instrument lane stacked; select a bit of any lane and drop it in the tray (3)">Stems</button>
-    <button data-tab="samp" title="Sampler: harvest, shape and slice samples (4)">Sampler</button>
-    <button data-tab="flip" title="Flip Sequencer: 16-step Melody, Chords & Rhythm sequencer (5)">Flip</button>
-    <button data-tab="djs" title="DJS-1000: 16-pad hardware kit builder & USB export (6)">DJS</button>
-    <button data-tab="rebuild" title="Rebuild: a blank timeline. Put parts of the song, selections and samples together in a new order, then make it a song of its own (7)">Rebuild</button>
+    <button data-tab="samp" title="Sampler: harvest, shape and slice samples (3)">Sampler</button>
+    <button data-tab="flip" title="Flip Sequencer: 16-step Melody, Chords & Rhythm sequencer (4)">Flip</button>
+    <button data-tab="djs" title="DJS-1000: 16-pad hardware kit builder & USB export (5)">DJS</button>
+    <button data-tab="rebuild" title="Rebuild: a blank timeline. Put parts of the song, selections and samples together in a new order, then make it a song of its own (6)">Rebuild</button>
   </nav>
   <div class="spacer"></div>
   <div id="steps" class="steps"></div>
@@ -55,6 +54,15 @@
       <div class="card">
         <div class="lbl">ANALYSIS</div>
         <div id="gChecks" class="checks"></div>
+        <div class="row wrap" style="margin-top:8px;gap:6px">
+          <select id="gBeatEngine" title="Beat &amp; downbeat tracker used when analyzing" style="flex:1;min-width:0">
+            <option value="phaseit">PhaseIt (ONNX)</option>
+            <option value="beat_this">Beat This!</option>
+            <option value="librosa">librosa</option>
+            <option value="auto">Auto (PhaseIt → Beat This!)</option>
+          </select>
+          <button id="gReanalyze" class="btn" title="Re-run beat &amp; key analysis with the selected engine">Re-analyze</button>
+        </div>
       </div>
       <div class="card">
         <div class="lbl">KEY · pick if it sounds off</div>
@@ -172,38 +180,6 @@
     <label class="check" title="Metronome click"><input type="checkbox" id="mClick"> click</label>
     <label class="dim" title="Selections snap to this. Hold alt to ignore it.">Q <select id="mQuant"><option value="4">1 bar</option><option value="1" selected>1 beat</option><option value="0.5">1/8</option><option value="0.25">1/16</option><option value="0">off</option></select></label>
     <label class="dim">view <select id="mZoom"><option value="" hidden>custom</option><option value="8">8 bars</option><option value="16">16 bars</option><option value="32" selected>32 bars</option><option value="64">64 bars</option><option value="0">all</option></select></label>
-  </div>
-</section>
-
-<!-- STEMS: the lanes on their own, with a tray to collect samples into -->
-<section id="stems" class="screen hidden">
-  <div class="stbar">
-    <button class="btn round" id="stPlay" title="Play / stop (space)">▶</button>
-    <span class="mono" id="stPos">1.1</span>
-    <span class="dim small" id="stHint">drag on a lane to select · space plays it · scroll to zoom, shift-scroll to move · S / M solo and mute (shared with Arrange)</span>
-    <div class="spacer"></div>
-    <button class="btn mini" id="stUnsolo" title="Clear every solo and mute">Clear S / M</button>
-    <button class="btn mini" id="stFit" title="See the whole song">fit</button>
-  </div>
-  <div class="stview">
-    <div class="strulerrow"><div class="sthead"></div><div class="canvaswrap" id="stRuler"></div></div>
-    <div id="stLanes" class="stlanes"></div>
-    <div id="stHead" class="sthead-line"></div>
-  </div>
-  <div id="stSelBar" class="stselbar hidden">
-    <span class="mono" id="stSelInfo"></span>
-    <button class="btn mini" id="stHear" title="Hear just this lane, looped (space)">▶ Hear lane</button>
-    <button class="btn mini" id="stHearAll" title="Hear the whole mix over this stretch, looped">▶ Hear all</button>
-    <button class="btn mini accent" id="stKeep" title="Keep it as a sample in the tray (Enter)">⤓ To tray</button>
-    <button class="btn mini" id="stKeepLib" title="Keep it in the tray and add it to the library: CLAP tags it and it's filed in ~/Razormatic/library">＋ Library</button>
-    <button class="btn mini" id="stToRb" title="Add it to the end of the Rebuild timeline (R)">→ Rebuild</button>
-    <button class="btn mini" id="stToSampler" title="Keep it and open it in the Sampler">Open in Sampler →</button>
-    <button class="btn mini" id="stClear" title="Clear the selection (Esc)">✕</button>
-  </div>
-  <div class="sttray" id="stTray" title="Drop a selection here to keep it as a sample">
-    <span class="k">TRAY</span>
-    <div id="stTrayItems" class="sttrayitems"></div>
-    <span class="dim tiny" id="stTrayHint">drag a selection down here, or hit ⤓ To tray · click plays · double-click opens in the Sampler</span>
   </div>
 </section>
 
@@ -347,13 +323,13 @@
     <button id="rbUndo" class="tbtn" title="Undo (⌘Z)" disabled>↶</button>
     <button id="rbRedo" class="tbtn" title="Redo (⇧⌘Z)" disabled>↷</button>
     <button id="rbExport" class="btn" title="Mix it down to a WAV in the exports folder">⇪ Export WAV</button>
-    <button id="rbSong" class="btn export" title="Make it a project of its own: its lanes become the stems, so Arrange, Stems and the Sampler all work on it">Make it a song →</button>
+    <button id="rbSong" class="btn export" title="Make it a project of its own: its lanes become the stems, so Arrange and the Sampler both work on it">Make it a song →</button>
   </div>
   <div id="rbView" class="rbview">
     <div class="strulerrow"><div class="rbcorner"></div><div class="canvaswrap" id="rbRuler" title="Click: playhead · drag: loop · scroll: zoom"></div></div>
     <div id="rbLanes" class="rblanes"></div>
     <div id="rbHead" class="sthead-line"></div>
-    <div id="rbHint" class="rbhint hidden"><b>An empty timeline</b><span>Drag parts of the song up from below, or hit ＋ to add them one after another.<br>In Arrange or Stems, select anything and press <b>R</b> to send it here.</span></div>
+    <div id="rbHint" class="rbhint hidden"><b>An empty timeline</b><span>Drag parts of the song up from below, or hit ＋ to add them one after another.<br>In Arrange, select anything and press <b>R</b> to send it here.</span></div>
   </div>
   <div class="stselbar" id="rbSelBar">
     <span class="mono" id="rbSelInfo"></span>

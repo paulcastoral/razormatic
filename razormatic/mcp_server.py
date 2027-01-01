@@ -160,6 +160,191 @@ def _tool_assign_pad(args: dict) -> Any:
     return {"pads": pads}
 
 
+# ---------------------------------------------------------------- v2 macro tools
+
+def _tool_add_source_track(args: dict) -> Any:
+    import shutil
+    from pathlib import Path
+    from . import audio, settings as _settings
+    from .analyze import track_beats, detect_key, fit_grid, suggest_bpm
+    from .warp import warp_to_grid
+
+    p = _project(args["pid"])
+    src_file = Path(args["file_path"]).expanduser().resolve()
+    if not src_file.exists():
+        raise FileNotFoundError(f"Source file not found: {src_file}")
+
+    role = str(args.get("role") or "donor")
+    if role not in ("primary", "donor", "sample"):
+        raise ValueError("role must be 'primary', 'donor', or 'sample'")
+
+    beat_engine = str(args.get("beat_engine") or _settings.get("beat_engine") or "auto")
+    if beat_engine not in ("auto", "phaseit", "beat_this", "librosa"):
+        raise ValueError("beat_engine must be 'auto', 'phaseit', 'beat_this', or 'librosa'")
+
+    p.ensure_v2(master_bpm=args.get("target_bpm"), master_key=args.get("target_key"))
+    source_id = p.next_source_id()
+    src_dir = p.path("sources", source_id)
+    src_dir.mkdir(parents=True, exist_ok=True)
+
+    raw_dest = src_dir / f"source{src_file.suffix.lower()}"
+    shutil.copyfile(src_file, raw_dest)
+    data = audio.load(raw_dest)
+    wav_44k = src_dir / "source_44k.wav"
+    audio.save(wav_44k, data)
+
+    beats, downbeats, resolved_engine = track_beats(str(wav_44k), data, audio.SR, engine=beat_engine)
+    period, _ = fit_grid(beats) if len(beats) >= 2 else (60.0 / float(p.meta["master"]["bpm"]), 0.0)
+    orig_bpm = round(60.0 / period, 3) if period > 0 else float(p.meta["master"]["bpm"])
+    try:
+        keys = detect_key(data, audio.SR)
+        orig_key = keys[0]["camelot"] if keys else None
+    except Exception:
+        orig_key = None
+
+    target_bpm = float(args["target_bpm"]) if args.get("target_bpm") is not None else float(p.meta["master"]["bpm"])
+    target_key = args.get("target_key") or p.meta["master"]["key"]
+    bar1 = float(downbeats[0]) if len(downbeats) else (float(beats[0]) if len(beats) else 0.0)
+
+    warp_res = warp_to_grid(data, beats, orig_bpm, target_bpm, bar1)
+    warped_path = src_dir / "warped.wav"
+    audio.save(warped_path, warp_res.audio)
+
+    src_obj = {
+        "source_id": source_id,
+        "role": role,
+        "label": src_file.stem,
+        "file_path": str(raw_dest.relative_to(p.dir)),
+        "beat_engine": resolved_engine,
+        "original_bpm": orig_bpm,
+        "original_key": orig_key,
+        "pitch_shift_semitones": 0,
+        "warped_audio_path": str(warped_path.relative_to(p.dir)),
+        "downbeats": [round(float(d), 4) for d in downbeats],
+        "stems": {},
+        "sections": [],
+    }
+    p.meta["sources"].append(src_obj)
+    if target_bpm:
+        p.meta["master"]["bpm"] = target_bpm
+    if target_key:
+        p.meta["master"]["key"] = target_key
+    p.save()
+    return {"source": src_obj, "master": p.meta["master"]}
+
+
+def _tool_reanalyze_source_beats(args: dict) -> Any:
+    from . import audio
+    from .analyze import track_beats, fit_grid
+    from .warp import warp_to_grid
+
+    p = _project(args["pid"])
+    src = p.get_source(args["source_id"])
+    engine = str(args["engine"])
+    if engine not in ("auto", "phaseit", "beat_this", "librosa"):
+        raise ValueError("engine must be 'auto', 'phaseit', 'beat_this', or 'librosa'")
+
+    src_dir = p.path("sources", src["source_id"])
+    wav_44k = src_dir / "source_44k.wav"
+    raw_path = wav_44k if wav_44k.exists() else p.path(src["file_path"])
+    data = audio.load(raw_path)
+
+    beats, downbeats, resolved_engine = track_beats(str(raw_path), data, audio.SR, engine=engine)
+    period, _ = fit_grid(beats) if len(beats) >= 2 else (60.0 / float(p.meta["master"]["bpm"]), 0.0)
+    orig_bpm = round(60.0 / period, 3) if period > 0 else float(src.get("original_bpm") or p.meta["master"]["bpm"])
+    target_bpm = float(p.meta["master"]["bpm"])
+    bar1 = float(downbeats[0]) if len(downbeats) else (float(beats[0]) if len(beats) else 0.0)
+
+    warp_res = warp_to_grid(data, beats, orig_bpm, target_bpm, bar1)
+    warped_path = src_dir / "warped.wav"
+    audio.save(warped_path, warp_res.audio)
+
+    src["beat_engine"] = resolved_engine
+    src["original_bpm"] = orig_bpm
+    src["downbeats"] = [round(float(d), 4) for d in downbeats]
+    src["warped_audio_path"] = str(warped_path.relative_to(p.dir))
+    p.save()
+    return {"source": src}
+
+
+def _tool_split_source_stems(args: dict) -> Any:
+    from . import heavy, stems as stems_mod
+
+    p = _project(args["pid"])
+    src = p.get_source(args["source_id"])
+    quality = str(args.get("quality") or "fast")
+    if quality not in ("fast", "clean"):
+        raise ValueError("quality must be 'fast' or 'clean'")
+
+    warped = p.path(src["warped_audio_path"])
+    out_dir = p.path("sources", src["source_id"], "stems")
+    with heavy.LOCK:
+        files = stems_mod.separate(warped, out_dir, quality=quality)
+
+    model_label = stems_mod.QUALITY.get(quality, (quality, quality))[0]
+    stem_map: dict[str, str] = {"model": model_label}
+    for name, fpath in files.items():
+        stem_map[name] = str(fpath.relative_to(p.dir))
+    src["stems"] = stem_map
+    p.save()
+    return {"source_id": src["source_id"], "stems": stem_map}
+
+
+def _tool_detect_sections(args: dict) -> Any:
+    from . import heavy, sections as sections_mod
+
+    p = _project(args["pid"])
+    src = p.get_source(args["source_id"])
+    snap_bars = int(args.get("snap_bars", 4))
+    wav_path = p.path(src["warped_audio_path"])
+    bpm = float(p.meta["master"]["bpm"])
+    beats_per_bar = int(p.meta["master"].get("time_signature", [4, 4])[0])
+
+    with heavy.LOCK:
+        secs = sections_mod.detect_sections(
+            wav_path=wav_path,
+            bpm=bpm,
+            downbeats=src.get("downbeats"),
+            beats_per_bar=beats_per_bar,
+            snap_bars=snap_bars,
+        )
+    src["sections"] = secs
+    p.save()
+    return {"source_id": src["source_id"], "sections": secs}
+
+
+def _tool_upsert_lane(args: dict) -> Any:
+    p = _project(args["pid"])
+    lane = p.upsert_lane(args["lane_id"], args["name"], args["ableton_bus"])
+    return {"lane": lane}
+
+
+def _tool_place_clips(args: dict) -> Any:
+    p = _project(args["pid"])
+    mode = str(args.get("mode") or "append")
+    lane = p.place_clips(args["lane_id"], args["clips"], mode=mode)
+    return {"lane": lane}
+
+
+def _tool_set_automation(args: dict) -> Any:
+    p = _project(args["pid"])
+    lane = p.set_automation(args["lane_id"], args["param"], args["points"])
+    return {"lane": lane}
+
+
+def _tool_export_ableton_als(args: dict) -> Any:
+    from . import ableton_export
+
+    p = _project(args["pid"])
+    template_als = args.get("template_als_path") or "templates/razormatic_template.als"
+    out_als = ableton_export.export_als(
+        project_json_path=p.meta_path,
+        template_als_path=template_als,
+        output_als_path=args["output_als_path"],
+    )
+    return {"output_als_path": str(out_als)}
+
+
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "list_projects",
@@ -309,6 +494,132 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["project_id", "pad"],
         },
         "handler": _tool_assign_pad,
+    },
+    # ---------------------------------------------------------------- v2 macro tools
+    {
+        "name": "add_source_track",
+        "description": "Import a source audio track into a v2 project, track beats/key, and warp to master BPM.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "pid": {"type": "string", "description": "Project ID"},
+                "file_path": {"type": "string", "description": "Path to audio file"},
+                "role": {"type": "string", "enum": ["primary", "donor", "sample"], "default": "donor"},
+                "beat_engine": {"type": "string", "enum": ["auto", "phaseit", "beat_this", "librosa"]},
+                "target_bpm": {"type": "number"},
+                "target_key": {"type": "string"},
+            },
+            "required": ["pid", "file_path"],
+        },
+        "handler": _tool_add_source_track,
+    },
+    {
+        "name": "reanalyze_source_beats",
+        "description": "Re-run beat tracking on a source with the specified engine and re-warp its audio.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "pid": {"type": "string"},
+                "source_id": {"type": "string"},
+                "engine": {"type": "string", "enum": ["auto", "phaseit", "beat_this", "librosa"]},
+            },
+            "required": ["pid", "source_id", "engine"],
+        },
+        "handler": _tool_reanalyze_source_beats,
+    },
+    {
+        "name": "split_source_stems",
+        "description": "Split a warped source into stems (fast or clean) under heavy.LOCK and save paths to sources[].stems.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "pid": {"type": "string"},
+                "source_id": {"type": "string"},
+                "quality": {"type": "string", "enum": ["fast", "clean"], "default": "fast"},
+            },
+            "required": ["pid", "source_id"],
+        },
+        "handler": _tool_split_source_stems,
+    },
+    {
+        "name": "detect_sections",
+        "description": "Detect bar-snapped song sections for a source using allin1 under heavy.LOCK.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "pid": {"type": "string"},
+                "source_id": {"type": "string"},
+                "snap_bars": {"type": "integer", "default": 4},
+            },
+            "required": ["pid", "source_id"],
+        },
+        "handler": _tool_detect_sections,
+    },
+    {
+        "name": "upsert_lane",
+        "description": "Create or update a v2 arrangement lane mapped to an Ableton bus.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "pid": {"type": "string"},
+                "lane_id": {"type": "string"},
+                "name": {"type": "string"},
+                "ableton_bus": {"type": "string", "enum": ["DRUMS", "BASS", "VOCALS", "SYNTHS", "FX"]},
+            },
+            "required": ["pid", "lane_id", "name", "ableton_bus"],
+        },
+        "handler": _tool_upsert_lane,
+    },
+    {
+        "name": "place_clips",
+        "description": "Append or replace clip objects on a v2 arrangement lane.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "pid": {"type": "string"},
+                "lane_id": {"type": "string"},
+                "clips": {"type": "array", "items": {"type": "object"}},
+                "mode": {"type": "string", "enum": ["append", "replace"], "default": "append"},
+            },
+            "required": ["pid", "lane_id", "clips"],
+        },
+        "handler": _tool_place_clips,
+    },
+    {
+        "name": "set_automation",
+        "description": "Set automation envelope points (volume_db, hpf_freq_norm, lpf_freq_norm) on a v2 arrangement lane.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "pid": {"type": "string"},
+                "lane_id": {"type": "string"},
+                "param": {"type": "string", "enum": ["volume_db", "hpf_freq_norm", "lpf_freq_norm"]},
+                "points": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {"bar": {"type": "number"}, "value": {"type": "number"}},
+                        "required": ["bar", "value"],
+                    },
+                },
+            },
+            "required": ["pid", "lane_id", "param", "points"],
+        },
+        "handler": _tool_set_automation,
+    },
+    {
+        "name": "export_ableton_als",
+        "description": "Export a v2 project.json to an Ableton Live 12 Standard .als file using a template.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "pid": {"type": "string"},
+                "template_als_path": {"type": "string", "default": "templates/razormatic_template.als"},
+                "output_als_path": {"type": "string"},
+            },
+            "required": ["pid", "output_als_path"],
+        },
+        "handler": _tool_export_ableton_als,
     },
 ]
 

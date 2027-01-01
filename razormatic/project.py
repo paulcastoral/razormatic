@@ -852,6 +852,11 @@ class EditMixin:
         return st
 
 
+VALID_ABLETON_BUSES = ("DRUMS", "BASS", "VOCALS", "SYNTHS", "FX")
+VALID_SOURCE_ROLES = ("primary", "donor", "sample")
+VALID_AUTOMATION_PARAMS = ("volume_db", "hpf_freq_norm", "lpf_freq_norm")
+
+
 class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin, RebuildMixin):
     def __init__(self, folder: Path):
         self.dir = Path(folder)
@@ -863,6 +868,127 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin, RebuildMixin):
     @property
     def id(self) -> str:
         return self.dir.name
+
+    @property
+    def schema_version(self) -> int:
+        return int(self.meta.get("schema_version", 1))
+
+    def ensure_v2(
+        self,
+        master_bpm: float | None = None,
+        master_key: str | None = None,
+        total_bars: int = 160,
+    ) -> dict:
+        """Upgrade project metadata in-place to schema_version 2 without breaking legacy fields."""
+        self.meta["schema_version"] = 2
+        out = self.meta.get("out") or {}
+        grid = self.meta.get("grid") or {}
+        bpm = float(master_bpm if master_bpm is not None else (self.meta.get("master", {}).get("bpm") or out.get("bpm") or grid.get("bpm") or 126.0))
+        key = master_key if master_key is not None else (self.meta.get("master", {}).get("key") or out.get("key") or grid.get("key") or "8A")
+        master = self.meta.setdefault("master", {})
+        master["bpm"] = bpm
+        master["key"] = key
+        master.setdefault("time_signature", [4, 4])
+        master.setdefault("total_bars", int(total_bars))
+        self.meta.setdefault("sources", [])
+        arr = self.meta.setdefault("arrangement", {})
+        arr.setdefault("lanes", [])
+        return self.meta
+
+    def get_source(self, source_id: str) -> dict:
+        for s in self.meta.get("sources", []):
+            if s.get("source_id") == source_id:
+                return s
+        raise KeyError(f"No source with source_id '{source_id}'")
+
+    def next_source_id(self) -> str:
+        existing = {s.get("source_id") for s in self.meta.get("sources", [])}
+        for i in range(26):
+            cand = f"src_{chr(ord('a') + i)}"
+            if cand not in existing:
+                return cand
+        idx = 26
+        while f"src_{idx}" in existing:
+            idx += 1
+        return f"src_{idx}"
+
+    def upsert_lane(self, lane_id: str, name: str, ableton_bus: str) -> dict:
+        bus = str(ableton_bus).strip().upper()
+        if bus not in VALID_ABLETON_BUSES:
+            raise ValueError(f"ableton_bus must be one of {VALID_ABLETON_BUSES}, got '{ableton_bus}'")
+        self.ensure_v2()
+        lanes = self.meta["arrangement"]["lanes"]
+        for lane in lanes:
+            if lane.get("lane_id") == lane_id:
+                lane["name"] = name
+                lane["ableton_bus"] = bus
+                self.save()
+                return lane
+        lane = {
+            "lane_id": lane_id,
+            "name": name,
+            "ableton_bus": bus,
+            "clips": [],
+            "automation": [],
+        }
+        lanes.append(lane)
+        self.save()
+        return lane
+
+    def _get_v2_lane(self, lane_id: str) -> dict:
+        self.ensure_v2()
+        for lane in self.meta["arrangement"]["lanes"]:
+            if lane.get("lane_id") == lane_id:
+                return lane
+        raise KeyError(f"No arrangement lane with lane_id '{lane_id}'")
+
+    def place_clips(self, lane_id: str, clips: list[dict], mode: str = "append") -> dict:
+        if mode not in ("append", "replace"):
+            raise ValueError("mode must be 'append' or 'replace'")
+        lane = self._get_v2_lane(lane_id)
+        normalized = []
+        for i, c in enumerate(clips):
+            if not isinstance(c, dict):
+                raise ValueError("Each clip must be an object")
+            for req in ("source_id", "stem", "src_start_bar", "src_length_bars", "dest_start_bar", "dest_length_bars"):
+                if req not in c:
+                    raise ValueError(f"Clip missing required field '{req}'")
+            clip_obj = {
+                "clip_id": str(c.get("clip_id") or f"clip_{uuid.uuid4().hex[:8]}"),
+                "source_id": str(c["source_id"]),
+                "stem": str(c["stem"]),
+                "src_start_bar": float(c["src_start_bar"]),
+                "src_length_bars": float(c["src_length_bars"]),
+                "dest_start_bar": float(c["dest_start_bar"]),
+                "dest_length_bars": float(c["dest_length_bars"]),
+                "loop": bool(c.get("loop", False)),
+                "gain_db": float(c.get("gain_db", 0.0)),
+            }
+            normalized.append(clip_obj)
+        if mode == "replace":
+            lane["clips"] = normalized
+        else:
+            lane.setdefault("clips", []).extend(normalized)
+        self.save()
+        return lane
+
+    def set_automation(self, lane_id: str, param: str, points: list[dict]) -> dict:
+        if param not in VALID_AUTOMATION_PARAMS:
+            raise ValueError(f"param must be one of {VALID_AUTOMATION_PARAMS}, got '{param}'")
+        lane = self._get_v2_lane(lane_id)
+        clean_pts = sorted(
+            [{"bar": float(pt["bar"]), "value": float(pt["value"])} for pt in points],
+            key=lambda x: x["bar"],
+        )
+        autos = lane.setdefault("automation", [])
+        for a in autos:
+            if a.get("param") == param:
+                a["points"] = clean_pts
+                self.save()
+                return lane
+        autos.append({"param": param, "points": clean_pts})
+        self.save()
+        return lane
 
     def save(self) -> None:
         self.meta["updated"] = time.time()
@@ -931,14 +1057,16 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin, RebuildMixin):
         return m
 
     # ---------------------------------------------------------------- steps
-    def run_analysis(self, progress=lambda p, m: None) -> None:
+    def run_analysis(self, progress=lambda p, m: None, engine: str | None = None) -> None:
+        from . import settings as _settings
+        choice = engine or _settings.get("beat_engine") or "beat_this"
         progress(0.01, "Reading the file")
         src = self.path(self.meta["source"])
         data = audio.load(src)
         # a WAV copy at 44.1k for playback and Beat This!
         wav = self.path("source.wav") if src.suffix != ".wav" else self.path("source_44k.wav")
         audio.save(wav, data)
-        a = analyze(str(wav), data, progress=lambda p, msg: progress(0.05 + p * 0.8, msg))
+        a = analyze(str(wav), data, engine=choice, progress=lambda p, msg: progress(0.05 + p * 0.8, msg))
         progress(0.9, "Drawing the waveform")
         (self.path("wave_source.json")).write_text(json.dumps(audio.rgb_waveform(data, per_second=400)))  # fine detail for grid checking
         self.meta["analysis"] = a.to_dict()

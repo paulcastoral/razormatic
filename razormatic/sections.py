@@ -249,3 +249,158 @@ def clean(secs: list, duration: float) -> list[dict]:
     out[0]["t0"] = 0.0
     out[-1]["t1"] = round(duration, 4)
     return out
+
+
+# ---------------------------------------------------------------- v2 (allin1)
+
+def _build_bar_grid(duration: float, bpm: float, downbeats: list[float] | None, beats_per_bar: int = 4) -> np.ndarray:
+    """Return a 0-indexed bar boundary grid (in seconds) spanning [0, duration]."""
+    nominal_bar = (60.0 / float(bpm)) * float(beats_per_bar)
+    if downbeats and len(downbeats) >= 2:
+        dbs = sorted(float(d) for d in downbeats if 0.0 <= float(d) <= duration)
+        if len(dbs) >= 2:
+            diffs = np.diff(dbs)
+            med_bar = float(np.median(diffs[diffs > 0])) if np.any(diffs > 0) else nominal_bar
+            if med_bar <= 0:
+                med_bar = nominal_bar
+            grid = list(dbs)
+            if grid[0] > med_bar * 0.5:
+                grid.insert(0, 0.0)
+            while grid[-1] + med_bar * 0.5 < duration:
+                grid.append(grid[-1] + med_bar)
+            if grid[-1] < duration:
+                grid.append(duration)
+            return np.asarray(grid, dtype=float)
+    n_bars = max(1, int(np.ceil(duration / nominal_bar)))
+    grid = np.arange(n_bars + 1, dtype=float) * nominal_bar
+    grid[-1] = max(grid[-1], duration)
+    return np.unique(np.clip(grid, 0.0, duration))
+
+
+def _snap_bar_index(t_sec: float, grid: np.ndarray, snap_bars: int) -> int:
+    """Snap a timestamp in seconds to the nearest snap_bars-quantized bar index."""
+    raw_idx = int(np.argmin(np.abs(grid - t_sec)))
+    if snap_bars <= 1:
+        return raw_idx
+    snapped = int(round(raw_idx / snap_bars) * snap_bars)
+    return max(0, min(len(grid) - 1, snapped))
+
+
+def detect_sections(
+    wav_path: str | Path,
+    bpm: float,
+    downbeats: list[float] | None = None,
+    beats_per_bar: int = 4,
+    snap_bars: int = 4,
+    device: str = "cpu",
+    merge_adjacent_same_label: bool = True,
+) -> list[dict]:
+    """Detect song structure using allin1, snap to phrase bars, merge, and compute normalized RMS energy.
+
+    Returns v2 schema section dicts with 1-indexed start_bar/end_bar:
+        [{"id": "sec_0", "label": "intro", "start_bar": 1, "end_bar": 17,
+          "start_sec": 0.0, "end_sec": 30.476, "energy": 0.42}, ...]
+    """
+    from pathlib import Path as _Path
+    import logging
+    import soundfile as sf
+    import allin1  # type: ignore
+
+    log = logging.getLogger("razormatic")
+    path_str = str(_Path(wav_path))
+
+    try:
+        analysis = allin1.analyze(paths=path_str, device=device, keep_byproducts=False)
+    except Exception as e:
+        if device != "cpu":
+            log.warning("allin1 on %s failed (%s); falling back to cpu", device, e)
+            analysis = allin1.analyze(paths=path_str, device="cpu", keep_byproducts=False)
+        else:
+            raise
+
+    # allin1.analyze may return a single AnalysisResult or a list of them
+    if isinstance(analysis, list):
+        analysis = analysis[0]
+    raw_segments = getattr(analysis, "segments", None)
+    if raw_segments is None and isinstance(analysis, dict):
+        raw_segments = analysis.get("segments", [])
+    raw_segments = raw_segments or []
+
+    y, sr = sf.read(path_str, always_2d=False)
+    mono = y.mean(axis=1) if getattr(y, "ndim", 1) == 2 else y
+    mono = np.asarray(mono, dtype=np.float64)
+    duration = len(mono) / float(sr) if sr else 0.0
+
+    grid = _build_bar_grid(duration, bpm, downbeats, beats_per_bar=beats_per_bar)
+    max_bar = len(grid) - 1
+
+    # 1. Snap raw segment boundaries to nearest snap_bars-quantized bar index
+    snapped: list[dict] = []
+    for seg in raw_segments:
+        if isinstance(seg, dict):
+            s_start = float(seg["start"])
+            s_end = float(seg["end"])
+            s_label = str(seg.get("label") or "unknown").strip().lower()
+        else:
+            s_start = float(seg.start)
+            s_end = float(seg.end)
+            s_label = str(getattr(seg, "label", "unknown") or "unknown").strip().lower()
+        b0 = _snap_bar_index(s_start, grid, snap_bars)
+        b1 = _snap_bar_index(s_end, grid, snap_bars)
+        if b1 <= b0:
+            continue  # drop zero-length slivers
+        snapped.append({"label": s_label, "b0": b0, "b1": b1})
+
+    if not snapped:
+        if max_bar <= 0:
+            return []
+        snapped = [{"label": "verse", "b0": 0, "b1": max_bar}]
+
+    # 2. Close gaps so sections are contiguous
+    snapped[0]["b0"] = 0
+    for i in range(1, len(snapped)):
+        if snapped[i]["b0"] != snapped[i - 1]["b1"]:
+            snapped[i]["b0"] = snapped[i - 1]["b1"]
+    snapped = [s for s in snapped if s["b1"] > s["b0"]]
+    if snapped:
+        snapped[-1]["b1"] = max(snapped[-1]["b1"], max_bar)
+
+    # 3. Merge adjacent segments with identical labels
+    if merge_adjacent_same_label and snapped:
+        merged: list[dict] = [snapped[0]]
+        for s in snapped[1:]:
+            if s["label"] == merged[-1]["label"]:
+                merged[-1]["b1"] = max(merged[-1]["b1"], s["b1"])
+            else:
+                merged.append(s)
+        snapped = merged
+
+    # 4. Compute mono RMS energy per section and normalize by max RMS (0.0-1.0)
+    rms_vals: list[float] = []
+    for s in snapped:
+        t0 = float(grid[min(s["b0"], max_bar)])
+        t1 = float(grid[min(s["b1"], max_bar)])
+        i0 = max(0, int(round(t0 * sr)))
+        i1 = min(len(mono), int(round(t1 * sr)))
+        if i1 <= i0:
+            rms_vals.append(0.0)
+        else:
+            chunk = mono[i0:i1]
+            rms_vals.append(float(np.sqrt(np.mean(chunk ** 2))))
+    max_rms = max(rms_vals) if rms_vals else 0.0
+
+    out: list[dict] = []
+    for idx, (s, rms) in enumerate(zip(snapped, rms_vals)):
+        t0 = float(grid[min(s["b0"], max_bar)])
+        t1 = float(grid[min(s["b1"], max_bar)])
+        energy = (rms / max_rms) if max_rms > 1e-12 else 0.0
+        out.append({
+            "id": f"sec_{idx}",
+            "label": s["label"],
+            "start_bar": int(s["b0"]) + 1,
+            "end_bar": int(s["b1"]) + 1,
+            "start_sec": round(t0, 3),
+            "end_sec": round(t1, 3),
+            "energy": round(float(np.clip(energy, 0.0, 1.0)), 4),
+        })
+    return out

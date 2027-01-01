@@ -156,7 +156,7 @@ def test_one_broken_project_doesnt_hide_the_rest(song):
 
 def test_silence_says_why_it_cant_be_analyzed(monkeypatch):
     from razormatic import analyze as an
-    monkeypatch.setattr(an, "track_beats", lambda *a: (np.array([]), np.array([]), "x"))
+    monkeypatch.setattr(an, "track_beats", lambda *a, **kw: (np.array([]), np.array([]), "x"))
     with pytest.raises(ValueError, match="beat"):
         an.analyze("x", np.zeros((SR * 2, 2), np.float32))
 

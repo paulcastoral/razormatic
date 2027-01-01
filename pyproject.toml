@@ -45,6 +45,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+structure = ["allin1"]
 
 [project.scripts]
 razormatic = "razormatic.cli:main"

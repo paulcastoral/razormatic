@@ -391,7 +391,7 @@ function setScreen(name) {
   if (name !== "samp" && SM.open) { SM.open = false; SPlay.stop(); stopAudition(true); }
   if (name !== "flip" && typeof flipStop === "function") flipStop();
   S.screen = name;
-  ["home", "grid", "main", "samp", "flip", "djs", "rebuild"].forEach((n) => {
+  ["home", "grid", "main", "samp", "flip", "djs", "rebuild", "remix"].forEach((n) => {
     const el = $(`#${n}`);
     if (el) el.classList.toggle("hidden", n !== name);
   });
@@ -399,15 +399,16 @@ function setScreen(name) {
   $("#tabs").classList.toggle("hidden", name === "home");
   $$("#tabs button").forEach((b) => {
     b.classList.toggle("on", b.dataset.tab === name);
-    b.disabled = b.dataset.tab !== "grid" && !ready;
+    b.disabled = b.dataset.tab !== "grid" && b.dataset.tab !== "remix" && !ready;
   });
   $("#steps").classList.toggle("hidden", ready || name === "home");
 }
-// tabs: Grid · Arrange · Sampler · Flip · DJS · Rebuild (keys 1–6)
+// tabs: Grid · Arrange · Sampler · Flip · DJS · Rebuild · Remix (keys 1–7)
 async function showTab(tab) {
   if (tab === "stems") tab = "grid";
   if (!S.project || tab === S.screen) return;
   if (tab === "grid") { P.stop(true); SPlay.stop(); return showGrid(); }
+  if (tab === "remix") return openRemix();
   if (S.project.stage !== "ready") return;
   if (tab === "main") return showMain();
   if (tab === "samp") return openSampler();
@@ -1390,8 +1391,8 @@ document.addEventListener("keydown", async (e) => {
   if (!$("#bankDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#bankDlg").classList.add("hidden"); return; }
   if (!$("#libDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#libDlg").classList.add("hidden"); return; }
   if (e.code === "Escape" && S.screen === "main" && S.range) { setRange(null); return; }
-  if (S.project && S.screen !== "home" && !e.metaKey && !e.ctrlKey && !e.altKey && ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6"].includes(e.code)) {
-    showTab({ Digit1: "grid", Digit2: "main", Digit3: "samp", Digit4: "flip", Digit5: "djs", Digit6: "rebuild" }[e.code]).catch(alertErr); return;
+  if (S.project && S.screen !== "home" && !e.metaKey && !e.ctrlKey && !e.altKey && ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7"].includes(e.code)) {
+    showTab({ Digit1: "grid", Digit2: "main", Digit3: "samp", Digit4: "flip", Digit5: "djs", Digit6: "rebuild", Digit7: "remix" }[e.code]).catch(alertErr); return;
   }
   if (S.screen === "main" && (e.code === "BracketLeft" || e.code === "BracketRight") && !e.metaKey && !e.ctrlKey) {
     e.preventDefault(); jumpCue(e.code === "BracketRight" ? 1 : -1); return;
@@ -3992,3 +3993,262 @@ api("POST", "/api/player", { playing: false }).catch(() => {});
 window.addEventListener("unhandledrejection", (e) => { console.error(e.reason); if (e.reason && e.reason.message) flash(`Didn't work: ${e.reason.message}`); });
 
 showHome().catch(alertErr);
+
+// ------------------------------------------------------------ Remix tab (v2 cockpit)
+const RX_PRESETS = {
+  razormaid: "Build a 6-minute Razormaid-style club edit at 126 BPM. 32-bar DJ intro using Track B drums, tease Track A's chorus vocals at bar 17 with a high-pass sweep, drop into Track A's verse at bar 33 with Track B's drums and bass, and finish with a 16-bar DJ outro.",
+  drumswap: "Keep Track A's full song structure, mute Track A's original drums, and lock Track B's drums underneath with high-pass filter sweeps before every chorus.",
+  dub: "Strip out the verses. Build a hypnotic club dub using Track B's drums and bass, bringing in Track A's synths and occasional vocal chops from the highest-energy chorus.",
+  djtool: "Create a tight 96-bar peak-time DJ tool: 8-bar drum intro, straight into Track A's biggest chorus layered over Track B's groove, 8-bar breakdown with filter sweep, final drop, and 8-bar mix-out.",
+};
+
+function rxSourcesByRole() {
+  const sources = (S.project && Array.isArray(S.project.sources)) ? S.project.sources : [];
+  const primary = sources.find((s) => s.role === "primary") || null;
+  const donor = sources.find((s) => s.role === "donor") || null;
+  return { primary, donor, all: sources };
+}
+
+function rxRenderCard(role, src) {
+  const cap = role === "primary" ? "Primary" : "Donor";
+  const drop = $(`#rxDrop${cap}`);
+  const stats = $(`#rxStats${cap}`);
+  const secs = $(`#rxSecs${cap}`);
+  if (!drop || !stats || !secs) return;
+  if (!src) {
+    drop.textContent = role === "primary" ? "Drop Track A audio here (or click Upload)" : "Drop Track B audio here (or click Upload)";
+    stats.innerHTML = "";
+    secs.innerHTML = "";
+    return;
+  }
+  drop.textContent = `${src.label || src.source_id} (${src.source_id})`;
+  const stemKeys = Object.keys(src.stems || {}).filter((k) => k !== "model");
+  const chips = [
+    `<span class="chip mono">${src.original_bpm ? `${Number(src.original_bpm).toFixed(1)} BPM` : "BPM ?"}</span>`,
+    `<span class="chip">${esc(src.original_key || "Key ?")}</span>`,
+    `<span class="chip">${esc(src.beat_engine || "engine ?")}</span>`,
+    stemKeys.length
+      ? `<span class="chip ok">Stems: ${stemKeys.length} (${esc(src.stems.model || "ok")})</span>`
+      : `<span class="chip">No stems yet</span>`,
+  ];
+  stats.innerHTML = chips.join("");
+  const secList = Array.isArray(src.sections) ? src.sections : [];
+  secs.innerHTML = secList.length
+    ? secList.map((s) => `<span class="rxpill" title="Bars ${s.start_bar}–${s.end_bar} · Energy ${s.energy ?? ""}">${esc(s.label)} ${s.start_bar}–${s.end_bar}</span>`).join("")
+    : `<span class="dim small">No sections detected yet</span>`;
+}
+
+function renderRemix() {
+  if (!S.project) return;
+  const { primary, donor } = rxSourcesByRole();
+  rxRenderCard("primary", primary);
+  rxRenderCard("donor", donor);
+  const master = S.project.master;
+  const meta = $("#rxMeta");
+  if (meta && master) {
+    meta.textContent = `Project: ${S.project.id} · Master ${master.bpm} BPM · ${master.key || "—"} · ${master.total_bars || 160} bars`;
+  }
+}
+
+async function rxRefreshKeyStatus() {
+  try {
+    const st = await api("GET", "/api/settings");
+    const ok = !!st.has_gemini_key;
+    const badge = $("#rxKeyBadge");
+    const form = $("#rxKeyForm");
+    if (badge) {
+      badge.textContent = ok ? `Gemini key: configured (${st.gemini_model || "gemini-2.5-flash"})` : "Gemini key: not set";
+      badge.classList.toggle("ok", ok);
+      badge.classList.toggle("warn", !ok);
+    }
+    if (form) form.classList.toggle("hidden", ok);
+  } catch (_) {}
+}
+
+async function rxSaveKey() {
+  const inp = $("#rxKeyInput");
+  const key = inp ? inp.value.trim() : "";
+  if (!key) return flash("Paste a GEMINI_API_KEY first");
+  try {
+    await api("PATCH", "/api/settings", { gemini_api_key: key });
+    if (inp) inp.value = "";
+    await rxRefreshKeyStatus();
+    flash("Gemini API key saved");
+  } catch (e) {
+    alertErr(e);
+  }
+}
+
+async function rxGenerateRemix() {
+  if (!S.project) return;
+  const promptText = ($("#rxPrompt") && $("#rxPrompt").value.trim()) || "";
+  if (!promptText) return flash("Select a starter prompt or enter remix instructions first");
+  const status = $("#rxStatus");
+  const btn = $("#rxGenerate");
+  if (btn) btn.disabled = true;
+  if (status) status.textContent = "Generating arrangement with Gemini & exporting .als…";
+  try {
+    const r = await api("POST", `/api/projects/${S.project.id}/remix-generate`, {
+      prompt: promptText,
+      auto_export: true,
+    });
+    S.project = await api("GET", `/api/projects/${S.project.id}`);
+    renderRemix();
+    const parts = [`Generated ${r.lane_count} lane(s), ${r.clip_count} clip(s)`];
+    if (r.als_path) parts.push(`→ ${r.als_path}`);
+    if (status) status.textContent = parts.join(" ");
+    flash(`Generated ${r.lane_count} lanes / ${r.clip_count} clips`);
+  } catch (e) {
+    if (status) status.textContent = `Generate error: ${e.message || e}`;
+    alertErr(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function openRemix() {
+  if (!S.project) return;
+  setScreen("remix");
+  try {
+    S.project = await api("GET", `/api/projects/${S.project.id}`);
+  } catch (_) {}
+  renderRemix();
+  rxRefreshKeyStatus();
+}
+
+async function rxUploadSource(role, file) {
+  if (!S.project || !file) return;
+  const status = $("#rxStatus");
+  if (status) status.textContent = `Uploading & analyzing ${role === "primary" ? "Track A" : "Track B"} (${file.name})…`;
+  try {
+    const fd = new FormData();
+    fd.append("file", file);
+    const r = await fetch(`/api/projects/${S.project.id}/sources?role=${encodeURIComponent(role)}`, {
+      method: "POST",
+      body: fd,
+    });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+    const data = await r.json();
+    S.project = await api("GET", `/api/projects/${S.project.id}`);
+    renderRemix();
+    if (status) status.textContent = `Loaded ${data.source.source_id} (${data.source.label}) — ${data.source.original_bpm} BPM, ${data.source.original_key || "key ?"}`;
+  } catch (e) {
+    if (status) status.textContent = `Error: ${e.message || e}`;
+    alertErr(e);
+  }
+}
+
+async function rxPrepAll() {
+  if (!S.project) return;
+  const { all } = rxSourcesByRole();
+  if (!all.length) {
+    flash("Upload Track A or Track B first");
+    return;
+  }
+  const quality = ($("#rxQuality") && $("#rxQuality").value) || "fast";
+  const status = $("#rxStatus");
+  const btn = $("#rxPrepAll");
+  if (btn) btn.disabled = true;
+  try {
+    for (const s of all) {
+      if (status) status.textContent = `Prepping ${s.source_id} (${s.label}): stems (${quality}) + sections…`;
+      await api("POST", `/api/projects/${S.project.id}/sources/${encodeURIComponent(s.source_id)}/prep`, { quality });
+    }
+    S.project = await api("GET", `/api/projects/${S.project.id}`);
+    renderRemix();
+    if (status) status.textContent = `Prep complete for ${all.length} source(s).`;
+    flash("Prep complete");
+  } catch (e) {
+    if (status) status.textContent = `Prep error: ${e.message || e}`;
+    alertErr(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function rxCopyPrompt() {
+  if (!S.project) return;
+  const { primary, donor } = rxSourcesByRole();
+  const promptText = ($("#rxPrompt") && $("#rxPrompt").value.trim()) || "";
+  const lines = [
+    `Razormatic v2 Project ID: ${S.project.id}`,
+    `Master: ${S.project.master ? `${S.project.master.bpm} BPM, ${S.project.master.key || "—"}` : "default"}`,
+  ];
+  for (const [label, src] of [["Track A (primary)", primary], ["Track B (donor)", donor]]) {
+    if (!src) continue;
+    const secs = (src.sections || []).map((s) => `${s.label} (${s.start_bar}-${s.end_bar})`).join(", ");
+    lines.push(`${label}: ${src.source_id} (${src.label}) — ${src.original_bpm} BPM, ${src.original_key || "?"}, stems: ${Object.keys(src.stems || {}).filter((k) => k !== "model").join("/") || "none"}`);
+    if (secs) lines.push(`  Sections: ${secs}`);
+  }
+  lines.push("", "Instructions:", promptText || "(Enter arrangement instructions)");
+  const full = lines.join("\n");
+  try {
+    await navigator.clipboard.writeText(full);
+    flash("MCP prompt copied to clipboard");
+    if ($("#rxStatus")) $("#rxStatus").textContent = "Copied MCP prompt to clipboard.";
+  } catch (_) {
+    if ($("#rxStatus")) $("#rxStatus").textContent = full;
+  }
+}
+
+async function rxExportAls() {
+  if (!S.project) return;
+  const status = $("#rxStatus");
+  if (status) status.textContent = "Exporting Ableton Live 12 .als…";
+  try {
+    const r = await api("POST", `/api/projects/${S.project.id}/export-als`, {});
+    if (status) status.textContent = `Exported: ${r.output_als_path}`;
+    flash("Exported .als");
+  } catch (e) {
+    if (status) status.textContent = `Export error: ${e.message || e}`;
+    alertErr(e);
+  }
+}
+
+async function rxOpenAls() {
+  if (!S.project) return;
+  const status = $("#rxStatus");
+  try {
+    const r = await api("POST", `/api/projects/${S.project.id}/open-als`, { mode: "reveal" });
+    if (status) status.textContent = `Revealed: ${r.path}`;
+  } catch (e) {
+    if (status) status.textContent = `Reveal error: ${e.message || e}`;
+    alertErr(e);
+  }
+}
+
+function rxBindCard(cardId, inputId, role) {
+  const card = $(cardId);
+  const input = $(inputId);
+  if (input) {
+    input.addEventListener("change", () => {
+      if (input.files && input.files[0]) rxUploadSource(role, input.files[0]);
+      input.value = "";
+    });
+  }
+  if (card) {
+    card.addEventListener("dragover", (e) => { e.preventDefault(); card.classList.add("over"); });
+    card.addEventListener("dragleave", () => card.classList.remove("over"));
+    card.addEventListener("drop", (e) => {
+      e.preventDefault();
+      card.classList.remove("over");
+      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f) rxUploadSource(role, f);
+    });
+  }
+}
+
+rxBindCard("#rxCardPrimary", "#rxFilePrimary", "primary");
+rxBindCard("#rxCardDonor", "#rxFileDonor", "donor");
+if ($("#rxPreset")) {
+  $("#rxPreset").addEventListener("change", (e) => {
+    const val = e.target.value;
+    if (val && RX_PRESETS[val] && $("#rxPrompt")) $("#rxPrompt").value = RX_PRESETS[val];
+  });
+}
+if ($("#rxPrepAll")) $("#rxPrepAll").onclick = () => rxPrepAll();
+if ($("#rxGenerate")) $("#rxGenerate").onclick = () => rxGenerateRemix();
+if ($("#rxKeySave")) $("#rxKeySave").onclick = () => rxSaveKey();
+if ($("#rxCopyPrompt")) $("#rxCopyPrompt").onclick = () => rxCopyPrompt();
+if ($("#rxExportAls")) $("#rxExportAls").onclick = () => rxExportAls();
+if ($("#rxRevealAls")) $("#rxRevealAls").onclick = () => rxOpenAls();

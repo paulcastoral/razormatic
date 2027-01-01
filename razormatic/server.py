@@ -71,11 +71,13 @@ def get(pid: str) -> Project:
 # ------------------------------------------------------------------ api
 @app.get("/api/status")
 def status():
+    from . import settings as _settings
     return {"rubberband": have_rubberband(), "demucs": stems_mod.demucs_available(),
             "stem_fission": stems_mod.fissionsep.available(),
             "deeper": deepsep.available(),
             "instruments": True, "labeler": labeler.available(),
             "structure": _structure_ok(),
+            "has_gemini_key": _settings.has_gemini_api_key(),
             "player": player().status()}
 
 
@@ -101,9 +103,14 @@ def project(pid: str):
 
 
 @app.post("/api/projects/{pid}/analyze")
-def reanalyze(pid: str):
+def reanalyze(pid: str, body: dict | None = None):
     p = get(pid)
-    return {"job": job(lambda progress: p.run_analysis(progress) or p.id)}
+    eng = (body or {}).get("engine")
+    if eng is not None:
+        from .analyze import BEAT_ENGINES
+        if eng not in BEAT_ENGINES:
+            raise HTTPException(400, f"Unknown beat engine: {eng}")
+    return {"job": job(lambda progress: p.run_analysis(progress, engine=eng) or p.id)}
 
 
 @app.patch("/api/projects/{pid}/grid")
@@ -337,7 +344,35 @@ def _need_cloud():
 def get_settings():
     from . import cloudsep, settings
     ok, why = cloudsep.available()
-    return {**settings.load(), "cloud_ready": ok, "cloud_why": why, "cloud_gpu": cloudsep.GPU}
+    data = settings.load()
+    data.pop("gemini_api_key", None)
+    return {
+        **data,
+        "has_gemini_key": settings.has_gemini_api_key(),
+        "cloud_ready": ok,
+        "cloud_why": why,
+        "cloud_gpu": cloudsep.GPU,
+    }
+
+
+@app.patch("/api/settings")
+def patch_settings(body: dict):
+    from . import settings
+    from .analyze import BEAT_ENGINES
+    changes = {}
+    if "beat_engine" in body:
+        eng = body["beat_engine"]
+        if eng not in BEAT_ENGINES:
+            raise HTTPException(400, f"Unknown beat engine: {eng}")
+        changes["beat_engine"] = eng
+    if "gemini_model" in body and body["gemini_model"]:
+        changes["gemini_model"] = str(body["gemini_model"]).strip()
+    if "gemini_api_key" in body:
+        changes["gemini_api_key"] = str(body["gemini_api_key"] or "").strip()
+    out = settings.update(**changes) if changes else settings.load()
+    out.pop("gemini_api_key", None)
+    out["has_gemini_key"] = settings.has_gemini_api_key()
+    return out
 
 
 @app.get("/api/library/vocab")
@@ -998,6 +1033,263 @@ def player_set(body: dict):
 @app.get("/api/player")
 def player_status():
     return player().status()
+
+
+# ------------------------------------------------------------------ v2 Remix / Ableton .als
+def _resolve_template_als(requested: str | None = None) -> Path:
+    """Resolve razormatic_template.als across direct path or Live Project subfolder."""
+    repo_root = Path(__file__).resolve().parent.parent
+    candidates = []
+    if requested:
+        candidates.append(Path(requested))
+    candidates.extend([
+        repo_root / "templates" / "razormatic_template.als",
+        repo_root / "templates" / "razormatic_template Project" / "razormatic_template.als",
+    ])
+    for c in candidates:
+        if c.exists():
+            return c
+    raise FileNotFoundError(
+        "Ableton template not found. Expected templates/razormatic_template.als "
+        "(or templates/razormatic_template Project/razormatic_template.als)."
+    )
+
+
+@app.post("/api/projects/{pid}/sources")
+def add_v2_source(
+    pid: str,
+    file: UploadFile | None = File(None),
+    role: str = "donor",
+    beat_engine: str | None = None,
+    file_path: str | None = None,
+    target_bpm: float | None = None,
+    target_key: str | None = None,
+):
+    """Ingest a Track A (primary) or Track B (donor) source into project.json v2."""
+    from . import settings as _settings
+    from .analyze import detect_key, fit_grid, track_beats
+    from .warp import warp_to_grid
+
+    p = get(pid)
+    role_val = str(role or "donor").strip().lower()
+    if role_val not in ("primary", "donor", "sample"):
+        raise HTTPException(400, "role must be 'primary', 'donor', or 'sample'")
+
+    engine_val = str(beat_engine or _settings.get("beat_engine") or "auto").strip().lower()
+    if engine_val not in ("auto", "phaseit", "beat_this", "librosa"):
+        raise HTTPException(400, "beat_engine must be 'auto', 'phaseit', 'beat_this', or 'librosa'")
+
+    p.ensure_v2(master_bpm=target_bpm, master_key=target_key)
+    source_id = p.next_source_id()
+    src_dir = p.path("sources", source_id)
+    src_dir.mkdir(parents=True, exist_ok=True)
+
+    if file is not None:
+        orig_name = file.filename or "source.wav"
+        suffix = Path(orig_name).suffix.lower() or ".wav"
+        raw_dest = src_dir / f"source{suffix}"
+        with open(raw_dest, "wb") as out_f:
+            shutil.copyfileobj(file.file, out_f)
+        label = Path(orig_name).stem
+    elif file_path:
+        src_path = Path(file_path).expanduser().resolve()
+        if not src_path.exists():
+            raise HTTPException(404, f"Source file not found: {src_path}")
+        raw_dest = src_dir / f"source{src_path.suffix.lower() or '.wav'}"
+        shutil.copyfile(src_path, raw_dest)
+        label = src_path.stem
+    else:
+        raise HTTPException(400, "Provide a multipart file upload or file_path")
+
+    data = audio.load(raw_dest)
+    wav_44k = src_dir / "source_44k.wav"
+    audio.save(wav_44k, data)
+
+    beats, downbeats, resolved_engine = track_beats(str(wav_44k), data, audio.SR, engine=engine_val)
+    period, _ = fit_grid(beats) if len(beats) >= 2 else (60.0 / float(p.meta["master"]["bpm"]), 0.0)
+    orig_bpm = round(60.0 / period, 3) if period > 0 else float(p.meta["master"]["bpm"])
+    try:
+        keys = detect_key(data, audio.SR)
+        orig_key = keys[0]["camelot"] if keys else None
+    except Exception:
+        orig_key = None
+
+    use_bpm = float(target_bpm) if target_bpm is not None else float(p.meta["master"]["bpm"])
+    use_key = target_key or p.meta["master"]["key"]
+    bar1 = float(downbeats[0]) if len(downbeats) else (float(beats[0]) if len(beats) else 0.0)
+
+    warp_res = warp_to_grid(data, beats, orig_bpm, use_bpm, bar1)
+    warped_path = src_dir / "warped.wav"
+    audio.save(warped_path, warp_res.audio)
+
+    src_obj = {
+        "source_id": source_id,
+        "role": role_val,
+        "label": label,
+        "file_path": str(raw_dest.relative_to(p.dir)),
+        "beat_engine": resolved_engine,
+        "original_bpm": orig_bpm,
+        "original_key": orig_key,
+        "pitch_shift_semitones": 0,
+        "warped_audio_path": str(warped_path.relative_to(p.dir)),
+        "downbeats": [round(float(d), 4) for d in downbeats],
+        "stems": {},
+        "sections": [],
+    }
+    p.meta["sources"].append(src_obj)
+    p.meta["master"]["bpm"] = use_bpm
+    p.meta["master"]["key"] = use_key
+    p.save()
+    return {"source": src_obj, "master": p.meta["master"]}
+
+
+@app.post("/api/projects/{pid}/sources/{source_id}/prep")
+def prep_v2_source(pid: str, source_id: str, body: dict = Body(default={})):
+    """Run stem separation + section detection under heavy.LOCK for a v2 source."""
+    from . import heavy, sections as sections_mod
+
+    p = get(pid)
+    try:
+        src = p.get_source(source_id)
+    except KeyError:
+        raise HTTPException(404, f"No source '{source_id}'")
+
+    quality = str((body or {}).get("quality") or "fast").strip().lower()
+    if quality not in ("fast", "clean"):
+        raise HTTPException(400, "quality must be 'fast' or 'clean'")
+    snap_bars = int((body or {}).get("snap_bars") or 4)
+
+    warped = p.path(src["warped_audio_path"])
+    out_dir = p.path("sources", source_id, "stems")
+    bpm = float(p.meta["master"]["bpm"])
+    beats_per_bar = int(p.meta["master"].get("time_signature", [4, 4])[0])
+
+    with heavy.LOCK:
+        files = stems_mod.separate(warped, out_dir, quality=quality)
+        model_label = stems_mod.QUALITY.get(quality, (quality, quality))[0]
+        stem_map: dict[str, str] = {"model": model_label}
+        for name, fpath in files.items():
+            stem_map[name] = str(fpath.relative_to(p.dir))
+        src["stems"] = stem_map
+
+        try:
+            secs = sections_mod.detect_sections(
+                wav_path=warped,
+                bpm=bpm,
+                downbeats=src.get("downbeats"),
+                beats_per_bar=beats_per_bar,
+                snap_bars=snap_bars,
+            )
+        except Exception as e:
+            log.warning("allin1 detect_sections failed (%s); falling back to built-in sections.detect", e)
+            y, sr = sf.read(str(warped), always_2d=False)
+            raw_secs = sections_mod.detect(y, sr, bpm=bpm, bar1=0.0)
+            bar_sec = (60.0 / bpm) * beats_per_bar
+            secs = [
+                {
+                    "id": f"sec_{i}",
+                    "label": str(s["kind"]).lower(),
+                    "start_bar": int(round(s["t0"] / bar_sec)) + 1,
+                    "end_bar": int(round(s["t1"] / bar_sec)) + 1,
+                    "start_sec": round(float(s["t0"]), 3),
+                    "end_sec": round(float(s["t1"]), 3),
+                    "energy": 0.5,
+                }
+                for i, s in enumerate(raw_secs)
+            ]
+        src["sections"] = secs
+
+    p.save()
+    return {"source": src}
+
+
+@app.post("/api/projects/{pid}/export-als")
+def export_v2_als(pid: str, body: dict = Body(default={})):
+    """Export project.json v2 to projects/{pid}/exports/{pid}_remix.als."""
+    from . import ableton_export
+
+    p = get(pid)
+    try:
+        tpl_path = _resolve_template_als((body or {}).get("template_als_path"))
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+
+    out_path = p.path("exports", f"{pid}_remix.als")
+    try:
+        res = ableton_export.export_als(p.meta_path, tpl_path, out_path)
+    except Exception as e:
+        raise HTTPException(400, f"ALS export failed: {e}")
+    return {"output_als_path": str(res), "template_als_path": str(tpl_path)}
+
+
+@app.post("/api/projects/{pid}/remix-generate")
+def remix_generate(pid: str, body: dict = Body(default={})):
+    """Generate a v2 arrangement via Gemini API and optionally export an Ableton .als."""
+    from . import ableton_export, remix_ai, settings as _settings
+
+    p = get(pid)
+    sources = p.meta.get("sources") or []
+    prepped = [s for s in sources if (s.get("stems") and len([k for k in s["stems"] if k != "model"]) > 0)]
+    if not prepped:
+        raise HTTPException(400, "At least one source must have stems prepped before generating a remix.")
+
+    api_key = _settings.get_gemini_api_key()
+    if not api_key:
+        raise HTTPException(
+            400,
+            "GEMINI_API_KEY is not configured. Export GEMINI_API_KEY in your shell or save it in Settings.",
+        )
+
+    prompt = str((body or {}).get("prompt") or "").strip()
+    if not prompt:
+        raise HTTPException(400, "Provide a remix prompt.")
+
+    model = str((body or {}).get("model") or _settings.get("gemini_model") or "gemini-2.5-flash")
+    auto_export = bool((body or {}).get("auto_export", True))
+
+    try:
+        arrangement = remix_ai.generate_arrangement(p.meta, prompt, api_key=api_key, model=model)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"Gemini generation failed: {e}")
+
+    p.ensure_v2()
+    p.meta["arrangement"] = arrangement
+    p.save()
+
+    als_path_str: str | None = None
+    if auto_export:
+        try:
+            tpl_path = _resolve_template_als((body or {}).get("template_als_path"))
+            out_path = p.path("exports", f"{pid}_remix.als")
+            als_path_str = str(ableton_export.export_als(p.meta_path, tpl_path, out_path))
+        except FileNotFoundError:
+            log.warning("Auto-export skipped: Ableton template not found.")
+
+    lanes = arrangement.get("lanes") or []
+    clip_count = sum(len(l.get("clips") or []) for l in lanes)
+    return {
+        "arrangement": arrangement,
+        "lane_count": len(lanes),
+        "clip_count": clip_count,
+        "als_path": als_path_str,
+    }
+
+
+@app.post("/api/projects/{pid}/open-als")
+def open_v2_als(pid: str, body: dict = Body(default={})):
+    """Reveal (or open) the exported .als file on macOS."""
+    import subprocess
+
+    p = get(pid)
+    als_path = p.path("exports", f"{pid}_remix.als")
+    if not als_path.exists():
+        raise HTTPException(404, f"No exported .als found at {als_path}. Run Export to Ableton first.")
+    mode = str((body or {}).get("mode") or "reveal")
+    cmd = ["open", str(als_path)] if mode == "open" else ["open", "-R", str(als_path)]
+    subprocess.Popen(cmd)
+    return {"ok": True, "path": str(als_path), "mode": mode}
 
 
 # ------------------------------------------------------------------ web

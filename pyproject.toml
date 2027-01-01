@@ -41,6 +41,7 @@ dependencies = [
     # song sections (intro / verse / chorus ...): all-in-one, via the fork that needs no NATTEN
     # (plain PyTorch) and no madmom-from-git. CPU only; Razormatic's own detection is the fallback.
     "all-in-one-infer>=3.1",
+    "google-genai>=1.0",
 ]
 
 [project.optional-dependencies]

@@ -18,6 +18,7 @@
     <button data-tab="flip" title="Flip Sequencer: 16-step Melody, Chords & Rhythm sequencer (4)">Flip</button>
     <button data-tab="djs" title="DJS-1000: 16-pad hardware kit builder & USB export (5)">DJS</button>
     <button data-tab="rebuild" title="Rebuild: a blank timeline. Put parts of the song, selections and samples together in a new order, then make it a song of its own (6)">Rebuild</button>
+    <button data-tab="remix" title="Remix: v2 multi-track sources, prompt cockpit &amp; Ableton .als export (7)">Remix</button>
   </nav>
   <div class="spacer"></div>
   <div id="steps" class="steps"></div>
@@ -309,6 +310,81 @@
 </section>
 
 <!-- REBUILD: a blank timeline for the song's parts and any samples -->
+<!-- REMIX (v2 cockpit) -->
+<section id="remix" class="screen hidden">
+  <div class="rxwrap">
+    <div class="rxhead">
+      <div>
+        <span class="lbl">REMIX COCKPIT · V2</span>
+        <div class="dim small" id="rxMeta">Load Track A (Primary) and Track B (Club Donor), prep stems &amp; sections, then copy the MCP prompt or export to Ableton Live 12.</div>
+      </div>
+      <div class="spacer"></div>
+      <label class="dim small">Stems
+        <select id="rxQuality" title="Stem separation quality">
+          <option value="fast" selected>Fast (4 stems)</option>
+          <option value="clean">Clean (studio)</option>
+        </select>
+      </label>
+      <button class="btn accent" id="rxPrepAll">Prep All (Warp + Stems + Sections)</button>
+    </div>
+
+    <div class="rxgrid">
+      <div class="rxcard" id="rxCardPrimary" data-role="primary">
+        <div class="row">
+          <span class="lbl">TRACK A · PRIMARY</span>
+          <div class="spacer"></div>
+          <label class="btn mini" style="display:inline-flex;align-items:center;cursor:pointer">Upload<input type="file" id="rxFilePrimary" accept="audio/*" hidden></label>
+        </div>
+        <div class="rxdrop" id="rxDropPrimary">Drop Track A audio here (or click Upload)</div>
+        <div class="rxstats" id="rxStatsPrimary"></div>
+        <div class="rxpills" id="rxSecsPrimary"></div>
+      </div>
+
+      <div class="rxcard" id="rxCardDonor" data-role="donor">
+        <div class="row">
+          <span class="lbl">TRACK B · CLUB DONOR</span>
+          <div class="spacer"></div>
+          <label class="btn mini" style="display:inline-flex;align-items:center;cursor:pointer">Upload<input type="file" id="rxFileDonor" accept="audio/*" hidden></label>
+        </div>
+        <div class="rxdrop" id="rxDropDonor">Drop Track B audio here (or click Upload)</div>
+        <div class="rxstats" id="rxStatsDonor"></div>
+        <div class="rxpills" id="rxSecsDonor"></div>
+      </div>
+    </div>
+
+    <div class="card rxpromptcard">
+      <div class="row">
+        <span class="lbl">ARRANGEMENT PROMPT</span>
+        <div class="spacer"></div>
+        <select id="rxPreset" title="Starter remix prompt presets">
+          <option value="">Starter prompts…</option>
+          <option value="razormaid">Razormaid Club Edit</option>
+          <option value="drumswap">Club Drum Swap</option>
+          <option value="dub">Dub / Instrumental Rework</option>
+          <option value="djtool">Peak-Time DJ Tool</option>
+        </select>
+      </div>
+      <textarea id="rxPrompt" class="rxprompt" rows="4" placeholder="Choose a starter prompt above or write your own arrangement instructions…"></textarea>
+      <div class="row rxkeyrow">
+        <span class="rxkeybadge" id="rxKeyBadge">Gemini key: checking…</span>
+        <div class="row hidden" id="rxKeyForm">
+          <input type="password" id="rxKeyInput" class="rxkeyin" placeholder="Paste GEMINI_API_KEY" autocomplete="off">
+          <button class="btn mini" id="rxKeySave">Save Key</button>
+        </div>
+        <div class="spacer"></div>
+      </div>
+      <div class="row rxactions">
+        <button class="btn accent" id="rxGenerate">Generate Remix &amp; Export .als</button>
+        <button class="btn" id="rxCopyPrompt">Copy MCP Prompt</button>
+        <div class="spacer"></div>
+        <button class="btn" id="rxExportAls">Export to Ableton (.als)</button>
+        <button class="btn" id="rxRevealAls">Reveal in Finder</button>
+      </div>
+      <div class="dim small mono" id="rxStatus"></div>
+    </div>
+  </div>
+</section>
+
 <section id="rebuild" class="screen hidden">
   <div class="mbar">
     <input id="rbName" type="text" spellcheck="false" title="The name it's exported or saved as">

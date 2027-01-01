@@ -9,8 +9,20 @@ from pathlib import Path
 PATH = Path.home() / "Razormatic" / "settings.json"
 DEFAULTS = {
     "cloud_deployed": None,        # fingerprint of the cloudsep.py last deployed to Modal
+    "beat_engine": "beat_this",    # "phaseit", "beat_this", "librosa", or "auto"
+    "gemini_model": "gemini-2.5-flash",
+    "gemini_api_key": "",
 }
 _lock = threading.Lock()
+
+
+def get_gemini_api_key() -> str:
+    """Resolve Gemini API key from env first, falling back to settings.json."""
+    return (os.environ.get("GEMINI_API_KEY") or get("gemini_api_key") or "").strip()
+
+
+def has_gemini_api_key() -> bool:
+    return bool(get_gemini_api_key())
 
 
 def load() -> dict:

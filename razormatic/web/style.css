@@ -828,3 +828,26 @@ input.big::-webkit-inner-spin-button,input.big::-webkit-outer-spin-button{-webki
 .djsInspector{display:flex;flex-direction:column;gap:12px;padding:16px;min-height:0}
 .djsInspector .phead{font-size:11px;letter-spacing:.12em;color:#8b93a5;font-weight:700}
 .djsWriteBtn{height:40px;font-weight:700}
+
+/* remix v2 cockpit */
+.rxwrap{max-width:1120px;width:100%;margin:0 auto;padding:20px;display:flex;flex-direction:column;gap:14px;overflow:auto}
+.rxhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.rxgrid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media (max-width:860px){.rxgrid{grid-template-columns:1fr}}
+.rxcard{padding:14px;border:1px solid var(--line);border-radius:10px;background:var(--panel);display:flex;flex-direction:column;gap:10px;min-width:0}
+.rxcard.over{border-color:var(--accent);background:#2a1d14}
+.rxdrop{border:1px dashed var(--line2);border-radius:8px;padding:14px 12px;color:var(--dim);text-align:center;background:var(--panel2);font-size:12px}
+.rxstats{display:flex;flex-wrap:wrap;gap:6px;font-size:11px;color:var(--dim)}
+.rxstats .chip{padding:2px 8px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);color:var(--ink)}
+.rxstats .chip.ok{color:var(--good)}
+.rxpills{display:flex;flex-wrap:wrap;gap:5px}
+.rxpill{font-size:10px;padding:2px 7px;border-radius:999px;background:#22242a;border:1px solid var(--line);color:var(--dim);text-transform:uppercase;letter-spacing:.04em}
+.rxpromptcard{gap:10px}
+.rxprompt{width:100%;min-height:92px;resize:vertical;background:var(--panel2);border:1px solid var(--line2);border-radius:8px;padding:10px 12px;color:var(--ink);font:inherit;line-height:1.45}
+.rxprompt:focus{outline:none;border-color:var(--accent)}
+.rxactions{flex-wrap:wrap}
+.rxkeyrow{gap:8px;align-items:center}
+.rxkeybadge{font-size:11px;padding:2px 8px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);color:var(--dim)}
+.rxkeybadge.ok{color:var(--good)}
+.rxkeybadge.warn{color:var(--warn)}
+.rxkeyin{background:var(--panel2);border:1px solid var(--line2);border-radius:6px;padding:4px 8px;font-size:12px;width:220px}

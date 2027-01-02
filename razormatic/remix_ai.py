@@ -80,6 +80,9 @@ SYSTEM_INSTRUCTION = (
     "9. Pinned Chops: If `pinned_chops` are provided, you MUST incorporate those specific user-selected "
     "chops into the arrangement at musically appropriate moments (intros, pre-drop teases, breakdowns, "
     "or hooks) and pass their `name` as the clip's `label` so they are clearly named in Ableton.\n"
+    "10. Exact Bar-Count Precision: Follow exact bar counts requested by the user. A 16-bar intro is "
+    "bars 1-17 (length 16), NOT 1-33. A 16-bar outro is length 16, NOT 32. Never invent src_start_bar "
+    "or src_end values past a source's `total_bars`.\n"
 )
 
 
@@ -143,6 +146,128 @@ def _compute_active_stems_map(
     return active
 
 
+def _source_total_bars(source: dict[str, Any], project_dir: Path | None, bpm: float, beats_per_bar: int = 4) -> int | None:
+    if project_dir is None:
+        return None
+    import soundfile as sf
+    bar_sec = (60.0 / max(float(bpm), 1.0)) * float(beats_per_bar)
+    candidates: list[str] = []
+    if source.get("warped_audio_path"):
+        candidates.append(str(source["warped_audio_path"]))
+    for k, rel in (source.get("stems") or {}).items():
+        if k != "model" and rel:
+            candidates.append(str(rel))
+    for rel in candidates:
+        fp = project_dir / rel
+        if fp.exists():
+            try:
+                dur = float(sf.info(str(fp)).duration)
+                return max(1, int(math.floor(dur / bar_sec)))
+            except Exception:
+                continue
+    return None
+
+
+def _stem_bar_rms_db(wav_path: Path, bpm: float, beats_per_bar: int = 4) -> tuple[list[float], int]:
+    """Return (per_bar_rms_db, max_bars) for a WAV file."""
+    import numpy as np
+    import soundfile as sf
+
+    bar_sec = (60.0 / max(float(bpm), 1.0)) * float(beats_per_bar)
+    db_vals: list[float] = []
+    with sf.SoundFile(str(wav_path), "r") as f:
+        sr = f.samplerate
+        bar_frames = max(1, int(round(bar_sec * sr)))
+        total_frames = len(f)
+        max_bars = max(1, total_frames // bar_frames)
+        for _ in range(max_bars):
+            chunk = f.read(bar_frames, dtype="float32", always_2d=True)
+            if chunk.size == 0:
+                db_vals.append(-120.0)
+                continue
+            mono = chunk.mean(axis=1)
+            rms = float(np.sqrt(np.mean(mono * mono)))
+            db_vals.append(20.0 * math.log10(max(rms, 1e-12)))
+    return db_vals, max_bars
+
+
+def repair_arrangement_audio(
+    arrangement: dict[str, Any],
+    project: dict[str, Any],
+    project_dir: str | Path | None,
+    threshold_db: float = -35.0,
+) -> dict[str, Any]:
+    """Deterministically clamp out-of-bounds clips and relocate silent/sparse slices."""
+    if project_dir is None:
+        return arrangement
+    pdir = Path(project_dir)
+    master = project.get("master") or {}
+    bpm = float(master.get("bpm") or 126.0)
+    beats_per_bar = int((master.get("time_signature") or [4, 4])[0])
+    sources_by_id = {s.get("source_id"): s for s in (project.get("sources") or []) if s.get("source_id")}
+    rms_cache: dict[str, tuple[list[float], int]] = {}
+
+    for lane in arrangement.get("lanes") or []:
+        for clip in lane.get("clips") or []:
+            sid = clip.get("source_id")
+            stem = clip.get("stem")
+            src = sources_by_id.get(sid)
+            if not src or not stem:
+                continue
+            rel = (src.get("stems") or {}).get(stem)
+            if not rel:
+                continue
+            wav_path = pdir / str(rel)
+            if not wav_path.exists():
+                continue
+
+            cache_key = str(wav_path.resolve())
+            if cache_key not in rms_cache:
+                try:
+                    rms_cache[cache_key] = _stem_bar_rms_db(wav_path, bpm, beats_per_bar)
+                except Exception:
+                    continue
+            bar_dbs, max_bars = rms_cache[cache_key]
+            if max_bars <= 0:
+                continue
+
+            # 1. Bounds check (1-indexed bars: start=1, len=max_bars covers [0, max_bars))
+            src_len = max(1, int(round(float(clip.get("src_length_bars") or 1))))
+            if src_len > max_bars:
+                src_len = max_bars
+                clip["src_length_bars"] = float(src_len)
+            src_start = max(1, int(round(float(clip.get("src_start_bar") or 1))))
+            if src_start + src_len - 1 > max_bars:
+                src_start = max(1, max_bars - src_len + 1)
+                clip["src_start_bar"] = float(src_start)
+
+            # 2. Active-bar density check
+            i0 = src_start - 1
+            window = bar_dbs[i0 : i0 + src_len]
+            if not window:
+                continue
+            active_ratio = sum(1 for db in window if db > threshold_db) / float(len(window))
+            needs_repair = (active_ratio == 0.0) or (stem in ("drums", "bass") and active_ratio < 0.60)
+            if not needs_repair:
+                continue
+
+            best_start_idx = i0
+            best_score = (active_ratio >= 0.80, active_ratio, sum(window) / float(len(window)))
+            for cand_i in range(0, max_bars - src_len + 1):
+                cw = bar_dbs[cand_i : cand_i + src_len]
+                c_ratio = sum(1 for db in cw if db > threshold_db) / float(len(cw))
+                c_mean = sum(cw) / float(len(cw))
+                score = (c_ratio >= 0.80, c_ratio, c_mean)
+                if score > best_score:
+                    best_score = score
+                    best_start_idx = cand_i
+
+            if best_start_idx != i0:
+                clip["src_start_bar"] = float(best_start_idx + 1)
+
+    return arrangement
+
+
 def build_project_context(project: dict[str, Any], project_dir: str | Path | None = None) -> dict[str, Any]:
     """Build a compact context payload from project.json v2 with active_stems and clear A/B roles."""
     master = project.get("master") or {}
@@ -174,7 +299,7 @@ def build_project_context(project: dict[str, Any], project_dir: str | Path | Non
             if sec_id in active_map:
                 entry["active_stems"] = active_map[sec_id]
             secs.append(entry)
-        sources_ctx.append({
+        src_entry: dict[str, Any] = {
             "track_label": role_labels.get(role, role.upper()),
             "source_id": s.get("source_id"),
             "role": role,
@@ -182,7 +307,11 @@ def build_project_context(project: dict[str, Any], project_dir: str | Path | Non
             "stems": stem_keys,
             "sections": secs,
             "highlights": s.get("highlights") or [],
-        })
+        }
+        tb = _source_total_bars(s, pdir, bpm, beats_per_bar=beats_per_bar)
+        if tb is not None:
+            src_entry["total_bars"] = tb
+        sources_ctx.append(src_entry)
     pinned_chops: list[dict[str, Any]] = []
     # Explicit project-level pinned_chops list
     for ch in project.get("pinned_chops") or []:
@@ -264,7 +393,7 @@ def generate_arrangement(
     project: dict[str, Any],
     user_prompt: str,
     api_key: str,
-    model: str = "gemini-3.5-flash",
+    model: str = "gemini-3.5-flash-lite",
     project_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Generate and validate a v2 arrangement dict using the google-genai SDK."""
@@ -300,4 +429,5 @@ def generate_arrangement(
         raise RuntimeError("Gemini returned an empty response.")
 
     raw = json.loads(text)
-    return validate_arrangement(raw, project)
+    validated = validate_arrangement(raw, project)
+    return repair_arrangement_audio(validated, project, project_dir)

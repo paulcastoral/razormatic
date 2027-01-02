@@ -204,3 +204,60 @@ def test_validate_arrangement_rejects_bad_source_and_stem():
     }
     with pytest.raises(ValueError, match="unavailable stem"):
         validate_arrangement(bad_stem, SAMPLE_PROJECT)
+
+
+def test_repair_arrangement_audio_relocates_silent_clip(tmp_path):
+    import numpy as np
+    import soundfile as sf
+    from razormatic.remix_ai import repair_arrangement_audio
+
+    # 120 BPM, 4/4 => 2.0s per bar. 16 bars = 32.0s.
+    # Bars 1-8 silent, bars 9-16 loud!
+    sr = 16000
+    bar_samples = sr * 2
+    y = np.zeros((bar_samples * 16, 2), dtype=np.float32)
+    t = np.arange(bar_samples * 8) / sr
+    y[bar_samples * 8 :, 0] = 0.5 * np.sin(2 * np.pi * 110 * t)
+    y[bar_samples * 8 :, 1] = 0.5 * np.sin(2 * np.pi * 110 * t)
+
+    stem_path = tmp_path / "stems" / "src_b" / "drums.wav"
+    stem_path.parent.mkdir(parents=True)
+    sf.write(stem_path, y, sr)
+
+    proj = {
+        "master": {"bpm": 120.0, "time_signature": [4, 4]},
+        "sources": [
+            {
+                "source_id": "src_b",
+                "role": "donor",
+                "stems": {"drums": "stems/src_b/drums.wav"},
+            }
+        ],
+    }
+    arr = {
+        "lanes": [
+            {
+                "lane_id": "l_drums",
+                "name": "Drums",
+                "ableton_bus": "DRUMS",
+                "clips": [
+                    {
+                        "clip_id": "c1",
+                        "source_id": "src_b",
+                        "stem": "drums",
+                        "src_start_bar": 1.0,  # silent!
+                        "src_length_bars": 8.0,
+                        "dest_start_bar": 1.0,
+                        "dest_length_bars": 8.0,
+                        "loop": True,
+                        "gain_db": 0.0,
+                    }
+                ],
+                "automation": [],
+            }
+        ]
+    }
+    repaired = repair_arrangement_audio(arr, proj, tmp_path)
+    clip = repaired["lanes"][0]["clips"][0]
+    assert clip["src_start_bar"] == 9.0
+    assert clip["src_length_bars"] == 8.0

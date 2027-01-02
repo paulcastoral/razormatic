@@ -27,7 +27,7 @@
     <div id="outMenu" class="outmenu hidden"></div>
   </div>
   <div class="winctrls">
-    <button class="btn mini winctrl on" id="winPinBtn" title="Always on top (floating) — click to toggle">📌</button>
+    <button class="btn mini winctrl" id="winPinBtn" title="Always on top: OFF (click to pin)">📌</button>
     <button class="btn mini winctrl close" id="winCloseBtn" title="Quit Razormatic (Cmd+Q)">×</button>
   </div>
 </header>
@@ -409,9 +409,9 @@
       <div class="row rxkeyrow">
         <span class="rxkeybadge" id="rxKeyBadge">Gemini key: checking…</span>
         <select id="rxModel" class="rxpicker" style="width:auto" title="Gemini model used for remix generation">
-          <option value="gemini-3.5-flash" selected>gemini-3.5-flash (recommended)</option>
+          <option value="gemini-3.5-flash-lite" selected>gemini-3.5-flash-lite (fast · recommended)</option>
+          <option value="gemini-3.5-flash">gemini-3.5-flash</option>
           <option value="gemini-3.8-flash">gemini-3.8-flash (latest)</option>
-          <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (fast)</option>
           <option value="gemini-2.5-pro">gemini-2.5-pro (legacy)</option>
         </select>
         <div class="row hidden" id="rxKeyForm">

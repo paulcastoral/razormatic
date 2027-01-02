@@ -42,7 +42,7 @@ class WindowAPI:
     def __init__(self) -> None:
         self._window = None
         self._server = None
-        self._on_top = True
+        self._on_top = False
 
     def attach(self, window, server) -> None:
         self._window = window
@@ -109,7 +109,7 @@ def launch(port: int = 8765, url: str | None = None, start_server: bool = True) 
         frameless=True,
         easy_drag=False,
         resizable=True,
-        on_top=True,
+        on_top=False,
         width=1280,
         height=820,
         min_size=(960, 620),

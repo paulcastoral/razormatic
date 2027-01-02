@@ -261,3 +261,50 @@ def test_repair_arrangement_audio_relocates_silent_clip(tmp_path):
     clip = repaired["lanes"][0]["clips"][0]
     assert clip["src_start_bar"] == 9.0
     assert clip["src_length_bars"] == 8.0
+
+
+def test_validate_arrangement_allows_secondary_layering_buses():
+    arr = {
+        "lanes": [
+            {
+                "lane_id": "d2",
+                "name": "Donor Drums Layer",
+                "ableton_bus": "DRUMS_2",
+                "clips": [
+                    {
+                        "clip_id": "cd2",
+                        "source_id": "src_b",
+                        "stem": "drums",
+                        "src_start_bar": 1,
+                        "src_length_bars": 8,
+                        "dest_start_bar": 1,
+                        "dest_length_bars": 8,
+                        "loop": True,
+                        "gain_db": -5.0,
+                    }
+                ],
+                "automation": [],
+            },
+            {
+                "lane_id": "b2",
+                "name": "Donor Bass Layer",
+                "ableton_bus": "BASS_2",
+                "clips": [
+                    {
+                        "clip_id": "cb2",
+                        "source_id": "src_b",
+                        "stem": "bass",
+                        "src_start_bar": 1,
+                        "src_length_bars": 8,
+                        "dest_start_bar": 1,
+                        "dest_length_bars": 8,
+                        "loop": True,
+                        "gain_db": -6.0,
+                    }
+                ],
+                "automation": [],
+            },
+        ]
+    }
+    out = validate_arrangement(arr, SAMPLE_PROJECT)
+    assert [l["ableton_bus"] for l in out["lanes"]] == ["DRUMS_2", "BASS_2"]

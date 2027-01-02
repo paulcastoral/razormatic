@@ -364,9 +364,18 @@ def export_als(
     next_id = _find_next_id(root)
 
     for lane in project.get("arrangement", {}).get("lanes", []):
-        bus_name = lane.get("ableton_bus", "SYNTHS")
+        bus_name = str(lane.get("ableton_bus", "SYNTHS")).strip().upper()
         track = _find_track_by_name(root, bus_name)
         if track is None:
+            if bus_name in ("DRUMS_2", "BASS_2"):
+                log.warning(
+                    "Template .als is missing secondary layering track '%s'; skipping lane '%s'. "
+                    "Add a '%s' AudioTrack to templates/razormatic_template.als to enable layering.",
+                    bus_name,
+                    lane.get("lane_id") or lane.get("name") or bus_name,
+                    bus_name,
+                )
+                continue
             raise ValueError(f"Track '{bus_name}' not found in template .als")
 
         events = track.find(".//MainSequencer/Sample/ArrangerAutomation/Events")

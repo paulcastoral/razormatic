@@ -244,3 +244,54 @@ def test_export_als_clones_clips_injects_automation_and_removes_template(tmp_pat
     assert s_pts[0].attrib["Time"] == "-63072000"
     assert math.isclose(float(s_pts[1].attrib["Value"]), 20.0, rel_tol=1e-4)
     assert math.isclose(float(s_pts[2].attrib["Value"]), 19999.0, rel_tol=1e-4)
+
+
+def test_export_als_skips_missing_secondary_buses_gracefully(tmp_path, caplog):
+    import logging
+
+    sr = 44100
+    drums_wav = tmp_path / "drums.wav"
+    sf.write(drums_wav, np.zeros((sr * 2, 2), dtype=np.float32), sr)
+
+    # Template lacks DRUMS_2 and BASS_2
+    tpl = _write_synthetic_template(tmp_path / "template_old.als")
+    proj_json = tmp_path / "project_layer.json"
+    proj_json.write_text(json.dumps({
+        "schema_version": 2,
+        "master": {"bpm": 124.0, "key": "8A", "time_signature": [4, 4], "total_bars": 32},
+        "sources": [{"source_id": "src_a", "label": "Track A", "stems": {"drums": str(drums_wav)}}],
+        "arrangement": {
+            "lanes": [
+                {
+                    "lane_id": "layer_d2",
+                    "name": "Layer Drums",
+                    "ableton_bus": "DRUMS_2",
+                    "clips": [{
+                        "clip_id": "c1",
+                        "source_id": "src_a",
+                        "stem": "drums",
+                        "src_start_bar": 1,
+                        "src_length_bars": 4,
+                        "dest_start_bar": 1,
+                        "dest_length_bars": 4,
+                    }],
+                    "automation": [],
+                },
+                {
+                    "lane_id": "layer_b2",
+                    "name": "Layer Bass",
+                    "ableton_bus": "BASS_2",
+                    "clips": [],
+                    "automation": [],
+                },
+            ]
+        },
+    }))
+
+    out_als = tmp_path / "out_layer.als"
+    with caplog.at_level(logging.WARNING, logger="razormatic"):
+        export_als(proj_json, tpl, out_als)
+
+    assert out_als.exists()
+    assert "DRUMS_2" in caplog.text
+    assert "BASS_2" in caplog.text

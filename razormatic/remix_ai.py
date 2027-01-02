@@ -13,7 +13,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-ABLETON_BUSES = ("DRUMS", "BASS", "VOCALS", "SYNTHS", "FX")
+ABLETON_BUSES = ("DRUMS", "DRUMS_2", "BASS", "BASS_2", "VOCALS", "SYNTHS", "FX")
 AUTOMATION_PARAMS = ("volume_db", "hpf_freq_norm", "lpf_freq_norm")
 
 
@@ -43,7 +43,7 @@ class AutomationSchema(BaseModel):
 class LaneSchema(BaseModel):
     lane_id: str
     name: str
-    ableton_bus: Literal["DRUMS", "BASS", "VOCALS", "SYNTHS", "FX"]
+    ableton_bus: Literal["DRUMS", "DRUMS_2", "BASS", "BASS_2", "VOCALS", "SYNTHS", "FX"]
     clips: list[ClipSchema] = Field(default_factory=list)
     automation: list[AutomationSchema] = Field(default_factory=list)
 
@@ -71,7 +71,7 @@ SYSTEM_INSTRUCTION = (
     "(e.g. 32 bars), set `loop: true` with `src_length_bars` matching the clean groove section.\n"
     "6. Grid & Bounds: Keep all bar numbers 1-indexed and within valid bounds (no negative bars, lengths > 0). "
     "Prefer clean 4/8/16/32-bar phrase boundaries for DJ usability.\n"
-    "7. Buses & Automation: Use ableton_bus values strictly from: DRUMS, BASS, VOCALS, SYNTHS, FX. "
+    "7. Buses & Automation: Use ableton_bus values strictly from: DRUMS, DRUMS_2, BASS, BASS_2, VOCALS, SYNTHS, FX. "
     "Use automation param values strictly from: volume_db, hpf_freq_norm, lpf_freq_norm.\n"
     "8. Highlights & Creativity: Pay special attention to `highlights` (especially `spoken_word` samples "
     "and `vocal_hook`s). Use them creatively to break formulaic patterns—such as teasing a spoken-word "
@@ -83,6 +83,12 @@ SYSTEM_INSTRUCTION = (
     "10. Exact Bar-Count Precision: Follow exact bar counts requested by the user. A 16-bar intro is "
     "bars 1-17 (length 16), NOT 1-33. A 16-bar outro is length 16, NOT 32. Never invent src_start_bar "
     "or src_end values past a source's `total_bars`.\n"
+    "11. Secondary Layering Buses: You now have secondary layering buses (`DRUMS_2` and `BASS_2`). "
+    "When the user asks to layer, blend, or subtly mix Track B's drums/bass with Track A's original "
+    "drums/bass, keep Track A on `DRUMS`/`BASS` and place Track B on `DRUMS_2`/`BASS_2` simultaneously—"
+    "using volume automation (e.g., -4 dB to -6 dB) or gentle filter sweeps on the secondary layer so "
+    "it glues underneath without overpowering the primary track. Only use `DRUMS_2` and `BASS_2` when "
+    "layering is musically appropriate or requested; for clean drum swaps, continue using `DRUMS` and `BASS`.\n"
 )
 
 

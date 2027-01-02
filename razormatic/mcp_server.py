@@ -554,7 +554,7 @@ TOOLS: list[dict[str, Any]] = [
                 "pid": {"type": "string"},
                 "lane_id": {"type": "string"},
                 "name": {"type": "string"},
-                "ableton_bus": {"type": "string", "enum": ["DRUMS", "BASS", "VOCALS", "SYNTHS", "FX"]},
+                "ableton_bus": {"type": "string", "enum": ["DRUMS", "DRUMS_2", "BASS", "BASS_2", "VOCALS", "SYNTHS", "FX"]},
             },
             "required": ["pid", "lane_id", "name", "ableton_bus"],
         },

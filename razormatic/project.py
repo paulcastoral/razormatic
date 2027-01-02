@@ -852,7 +852,7 @@ class EditMixin:
         return st
 
 
-VALID_ABLETON_BUSES = ("DRUMS", "BASS", "VOCALS", "SYNTHS", "FX")
+VALID_ABLETON_BUSES = ("DRUMS", "DRUMS_2", "BASS", "BASS_2", "VOCALS", "SYNTHS", "FX")
 VALID_SOURCE_ROLES = ("primary", "donor", "sample")
 VALID_AUTOMATION_PARAMS = ("volume_db", "hpf_freq_norm", "lpf_freq_norm")
 

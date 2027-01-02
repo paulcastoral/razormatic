@@ -1123,16 +1123,23 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin, RebuildMixin):
             return stem_map, True
 
         warped = self.path(src["warped_audio_path"])
-        with heavy.LOCK:
+        is_remote = quality in ("fission_cloud", "inst")
+        if is_remote:
+            # Remote Modal RPC: do NOT hold heavy.LOCK so Track A & B run in parallel
             files = stems_mod.separate(warped, out_dir, progress=progress, quality=quality)
+        else:
+            with heavy.LOCK:
+                files = stems_mod.separate(warped, out_dir, progress=progress, quality=quality)
 
-        stem_map = {"model": model_label}
-        for name, fpath in files.items():
-            stem_map[name] = str(fpath.relative_to(self.dir))
-        src["stems"] = stem_map
-        if src.get("role") == "primary":
-            self._sync_primary_legacy_stems(src, files, quality, overwrite_waves=force)
-        self.save()
+        with _OPEN_LOCK:
+            src = self.get_source(source_id)
+            stem_map = {"model": model_label}
+            for name, fpath in files.items():
+                stem_map[name] = str(fpath.relative_to(self.dir))
+            src["stems"] = stem_map
+            if src.get("role") == "primary":
+                self._sync_primary_legacy_stems(src, files, quality, overwrite_waves=force)
+            self.save()
         return stem_map, False
 
     def save(self) -> None:

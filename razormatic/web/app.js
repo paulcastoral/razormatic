@@ -4495,33 +4495,33 @@ async function rxPrepAll() {
     flash("Upload Track A or Track B first");
     return;
   }
-  const quality = ($("#rxQuality") && $("#rxQuality").value) || "fast";
+  const quality = ($("#rxQuality") && $("#rxQuality").value) || "fission_cloud";
+  const isModal = quality === "fission_cloud" || quality === "inst";
   const status = $("#rxStatus");
   const btn = $("#rxPrepAll");
   if (btn) btn.disabled = true;
   try {
-    const qualityModels = { demucs: "htdemucs", demucs_ft: "htdemucs_ft", fast: "v1-Small", clean: "v1-Large", fission_cloud: "v1-Large (Modal)", inst: "deformer" };
-    const wantModel = qualityModels[quality] || quality;
-    let prepped = 0;
+    const startMsg = (isModal && all.length > 1)
+      ? "Splitting Track A & Track B in parallel on Modal…"
+      : `Prepping ${all.length} source(s) (${quality})…`;
+    if (status) status.textContent = startMsg;
     for (const s of all) {
-      const stemKeys = Object.keys(s.stems || {}).filter((k) => k !== "model");
-      const secList = Array.isArray(s.sections) ? s.sections : [];
-      const curModel = (s.stems && s.stems.model) || "";
-      if (stemKeys.length > 0 && secList.length > 0 && curModel === wantModel) continue; // already ready at this quality
       const role = s.role === "primary" ? "primary" : "donor";
-      const label = role === "primary" ? "Track A" : "Track B";
-      rxSetCardState(role, "Prepping…", "busy", `Splitting stems (${quality}) & detecting sections…`, "busy");
-      if (status) status.textContent = `Prepping ${label} (${s.label}): stems (${quality}) + sections…`;
-      const res = await api("POST", `/api/projects/${S.project.id}/sources/${encodeURIComponent(s.source_id)}/prep`, { quality });
-      if (res && res.job) {
-        await runJob(res.job, `Prepping ${label} · ${s.label}`);
-      }
-      S.project = await api("GET", `/api/projects/${S.project.id}`);
-      renderRemix();
-      prepped++;
+      rxSetCardState(role, "Prepping…", "busy", (isModal && all.length > 1) ? "Splitting in parallel on Modal…" : `Splitting stems (${quality}) & detecting sections…`, "busy");
     }
-    if (status) status.textContent = prepped ? `✓ Prep complete for ${prepped} source(s).` : "✓ Both tracks are already ready.";
-    flash(prepped ? "Prep complete" : "Already prepped");
+    const res = await api("POST", `/api/projects/${S.project.id}/prep-all`, { quality });
+    if (res && res.already_ready) {
+      if (status) status.textContent = "✓ Both tracks are already ready.";
+      flash("Already prepped");
+      return;
+    }
+    if (res && res.job) {
+      await runJob(res.job, res.parallel ? "Splitting Track A & Track B in parallel on Modal" : "Prepping tracks");
+    }
+    S.project = await api("GET", `/api/projects/${S.project.id}`);
+    renderRemix();
+    if (status) status.textContent = `✓ Prep complete for ${res.count || all.length} source(s).`;
+    flash("Prep complete");
   } catch (e) {
     if (status) status.textContent = `Prep error: ${e.message || e}`;
     alertErr(e);

@@ -1502,11 +1502,169 @@ def update_v2_master(pid: str, body: dict = Body(default={})):
     return {**p.summary(), "rewarped_sources": rewarped_sources}
 
 
+def _prep_one_source(
+    pid: str,
+    source_id: str,
+    quality: str,
+    force: bool,
+    snap_bars: int,
+    progress=lambda pr, msg: None,
+) -> tuple[dict, bool]:
+    """Prep one source (stems + sections + optional highlights). Thread-safe for parallel Modal runs."""
+    from . import audio_intel, heavy, sections as sections_mod, settings as _settings
+    from .project import _OPEN_LOCK
+
+    proj = get(pid)
+    src = proj.get_source(source_id)
+    warped = proj.path(src["warped_audio_path"])
+    bpm = float(proj.meta["master"]["bpm"])
+    beats_per_bar = int(proj.meta["master"].get("time_signature", [4, 4])[0])
+
+    # Stems: bypasses heavy.LOCK automatically for remote Modal calls (fission_cloud / inst)
+    stem_map, cached = proj.split_source_stems(
+        source_id=source_id,
+        quality=quality,
+        force=force,
+        progress=lambda pr, msg: progress(0.05 + float(pr) * 0.75, msg),
+    )
+
+    # Local section detection always acquires heavy.LOCK
+    with heavy.LOCK:
+        progress(0.84, f"Detecting sections · {src.get('label', source_id)}")
+        try:
+            secs = sections_mod.detect_sections(
+                wav_path=warped,
+                bpm=bpm,
+                downbeats=src.get("downbeats"),
+                beats_per_bar=beats_per_bar,
+                snap_bars=snap_bars,
+            )
+        except Exception as e:
+            log.warning("allin1 detect_sections failed (%s); falling back to built-in sections.detect", e)
+            y, sr = sf.read(str(warped), always_2d=False)
+            raw_secs = sections_mod.detect(y, sr, bpm=bpm, bar1=0.0)
+            bar_sec = (60.0 / bpm) * beats_per_bar
+            secs = [
+                {
+                    "id": f"sec_{i}",
+                    "label": str(s["kind"]).lower(),
+                    "start_bar": int(round(s["t0"] / bar_sec)) + 1,
+                    "end_bar": int(round(s["t1"] / bar_sec)) + 1,
+                    "start_sec": round(float(s["t0"]), 3),
+                    "end_sec": round(float(s["t1"]), 3),
+                    "energy": 0.5,
+                }
+                for i, s in enumerate(raw_secs)
+            ]
+
+    highlights = None
+    api_key = _settings.get_gemini_api_key()
+    if api_key:
+        progress(0.92, f"Listening for hooks & spoken word · {src.get('label', source_id)}")
+        try:
+            model = str(_settings.get("gemini_model") or "gemini-3.5-flash-lite")
+            with _OPEN_LOCK:
+                src_snapshot = dict(proj.get_source(source_id))
+            highlights = audio_intel.analyze_source_highlights(
+                source=src_snapshot,
+                project_dir=proj.dir,
+                bpm=bpm,
+                api_key=api_key,
+                model=model,
+                beats_per_bar=beats_per_bar,
+            )
+        except Exception as e:
+            log.warning("audio_intel highlight detection skipped for %s: %s", source_id, e)
+
+    with _OPEN_LOCK:
+        target = proj.get_source(source_id)
+        target["sections"] = secs
+        if highlights is not None:
+            target["highlights"] = highlights
+        else:
+            target.setdefault("highlights", [])
+        proj.save()
+        out_src = dict(target)
+
+    progress(1.0, f"Ready · {out_src.get('label', source_id)}")
+    return out_src, cached
+
+
+@app.post("/api/projects/{pid}/prep-all")
+def prep_all_v2_sources(pid: str, body: dict = Body(default={})):
+    """Prep all unprepped sources in a project; runs Track A & B in parallel on Modal."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    p = get(pid)
+    quality = str((body or {}).get("quality") or "fission_cloud").strip().lower()
+    if quality not in ("fast", "clean", "demucs", "demucs_ft", "inst", "fission_cloud"):
+        raise HTTPException(400, "quality must be 'demucs', 'demucs_ft', 'fast', 'clean', 'fission_cloud', or 'inst'")
+    force = bool((body or {}).get("force", False))
+    snap_bars = int((body or {}).get("snap_bars") or 4)
+
+    quality_models = {
+        "demucs": "htdemucs",
+        "demucs_ft": "htdemucs_ft",
+        "fast": "v1-Small",
+        "clean": "v1-Large",
+        "fission_cloud": "v1-Large (Modal)",
+        "inst": "deformer",
+    }
+    want_model = quality_models.get(quality, quality)
+    sources = list(p.meta.get("sources") or [])
+    todo = []
+    for s in sources:
+        sid = s.get("source_id")
+        if not sid:
+            continue
+        stem_keys = [k for k in (s.get("stems") or {}).keys() if k != "model"]
+        cur_model = (s.get("stems") or {}).get("model") or ""
+        has_secs = len(s.get("sections") or []) > 0
+        if force or not stem_keys or not has_secs or cur_model != want_model:
+            todo.append(sid)
+
+    if not todo:
+        return {"job": None, "already_ready": True, "count": 0}
+
+    is_remote = quality in ("fission_cloud", "inst")
+
+    def _run_all(progress=lambda pr, msg: None):
+        results = []
+        done_count = 0
+        lock = threading.Lock()
+
+        def _prog(sid: str):
+            def _inner(pr: float, msg: str):
+                progress(min(0.99, (done_count + float(pr)) / max(1, len(todo))), msg)
+            return _inner
+
+        if is_remote and len(todo) > 1:
+            progress(0.02, "Splitting Track A & Track B in parallel on Modal…")
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                futs = [
+                    ex.submit(_prep_one_source, pid, sid, quality, force, snap_bars, _prog(sid))
+                    for sid in todo
+                ]
+                for fut in futs:
+                    src_out, cached = fut.result()
+                    with lock:
+                        done_count += 1
+                    results.append({"source_id": src_out["source_id"], "cached": cached})
+        else:
+            for sid in todo:
+                src_out, cached = _prep_one_source(pid, sid, quality, force, snap_bars, _prog(sid))
+                done_count += 1
+                results.append({"source_id": src_out["source_id"], "cached": cached})
+
+        progress(1.0, f"Ready · prepped {len(results)} source(s)")
+        return {"results": results, "parallel": is_remote and len(todo) > 1}
+
+    return {"job": job(_run_all), "count": len(todo), "parallel": is_remote and len(todo) > 1}
+
+
 @app.post("/api/projects/{pid}/sources/{source_id}/prep")
 def prep_v2_source(pid: str, source_id: str, body: dict = Body(default={})):
     """Run stem separation + section detection in a background job with live progress."""
-    from . import heavy, sections as sections_mod
-
     p = get(pid)
     try:
         p.get_source(source_id)
@@ -1520,70 +1678,8 @@ def prep_v2_source(pid: str, source_id: str, body: dict = Body(default={})):
     snap_bars = int((body or {}).get("snap_bars") or 4)
 
     def _run_prep(progress=lambda pr, msg: None):
-        proj = get(pid)
-        src = proj.get_source(source_id)
-        warped = proj.path(src["warped_audio_path"])
-        bpm = float(proj.meta["master"]["bpm"])
-        beats_per_bar = int(proj.meta["master"].get("time_signature", [4, 4])[0])
-
-        progress(0.02, f"Waiting for audio engine ({src.get('label', source_id)})…")
-        stem_map, cached = proj.split_source_stems(
-            source_id=source_id,
-            quality=quality,
-            force=force,
-            progress=lambda pr, msg: progress(0.05 + float(pr) * 0.75, msg),
-        )
-        src = proj.get_source(source_id)
-        with heavy.LOCK:
-            progress(0.84, f"Detecting sections · {src.get('label', source_id)}")
-            try:
-                secs = sections_mod.detect_sections(
-                    wav_path=warped,
-                    bpm=bpm,
-                    downbeats=src.get("downbeats"),
-                    beats_per_bar=beats_per_bar,
-                    snap_bars=snap_bars,
-                )
-            except Exception as e:
-                log.warning("allin1 detect_sections failed (%s); falling back to built-in sections.detect", e)
-                y, sr = sf.read(str(warped), always_2d=False)
-                raw_secs = sections_mod.detect(y, sr, bpm=bpm, bar1=0.0)
-                bar_sec = (60.0 / bpm) * beats_per_bar
-                secs = [
-                    {
-                        "id": f"sec_{i}",
-                        "label": str(s["kind"]).lower(),
-                        "start_bar": int(round(s["t0"] / bar_sec)) + 1,
-                        "end_bar": int(round(s["t1"] / bar_sec)) + 1,
-                        "start_sec": round(float(s["t0"]), 3),
-                        "end_sec": round(float(s["t1"]), 3),
-                        "energy": 0.5,
-                    }
-                    for i, s in enumerate(raw_secs)
-                ]
-            src["sections"] = secs
-
-        from . import audio_intel, settings as _settings
-        api_key = _settings.get_gemini_api_key()
-        if api_key:
-            progress(0.92, f"Listening for hooks & spoken word · {src.get('label', source_id)}")
-            try:
-                model = str(_settings.get("gemini_model") or "gemini-3.5-flash")
-                src["highlights"] = audio_intel.analyze_source_highlights(
-                    source=src,
-                    project_dir=proj.dir,
-                    bpm=bpm,
-                    api_key=api_key,
-                    model=model,
-                    beats_per_bar=beats_per_bar,
-                )
-            except Exception as e:
-                log.warning("audio_intel highlight detection skipped for %s: %s", source_id, e)
-                src.setdefault("highlights", [])
-
-        proj.save()
-        progress(1.0, f"Ready · {src.get('label', source_id)}")
-        return {"source": src, "stems_cached": cached}
+        src_out, cached = _prep_one_source(pid, source_id, quality, force, snap_bars, progress)
+        return {"source": src_out, "stems_cached": cached}
 
     return {"job": job(_run_prep)}
 

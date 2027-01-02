@@ -74,7 +74,7 @@ image = (
 app = modal.App(APP, image=image)
 
 
-@app.function(gpu=GPU, timeout=1800, scaledown_window=120)
+@app.function(gpu=GPU, timeout=1800, scaledown_window=180, max_containers=4)
 def split(flac: bytes, size: str = "s"):
     """FLAC in; yields ("progress", done, total) as it goes, then ("result", {slot: FLAC bytes}, sr).
     A failure comes back as ("error", text) with the real reason."""

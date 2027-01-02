@@ -33,7 +33,7 @@ image = (
 app = modal.App(APP, image=image)
 
 
-@app.function(gpu=GPU, timeout=1800, scaledown_window=120)
+@app.function(gpu=GPU, timeout=1800, scaledown_window=180, max_containers=4)
 def split_fission(flac: bytes, model: str = "v1-Large", quality: str = "highest"):
     """FLAC in; yields ('progress', done, total), then ('result', {stem: (flac_bytes, gain)}, sr)."""
     import threading

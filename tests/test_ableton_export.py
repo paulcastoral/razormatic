@@ -295,3 +295,59 @@ def test_export_als_skips_missing_secondary_buses_gracefully(tmp_path, caplog):
     assert out_als.exists()
     assert "DRUMS_2" in caplog.text
     assert "BASS_2" in caplog.text
+
+
+def test_export_als_aligns_leading_downbeat_silence(tmp_path):
+    sr = 44100
+    drums_wav = tmp_path / "drums.wav"
+    sf.write(drums_wav, np.zeros((sr * 10, 2), dtype=np.float32), sr)
+
+    tpl = _write_synthetic_template(tmp_path / "template_align.als")
+    proj_json = tmp_path / "project_align.json"
+    proj_json.write_text(json.dumps({
+        "schema_version": 2,
+        "master": {"bpm": 120.0, "key": "8A", "time_signature": [4, 4], "total_bars": 32},
+        "sources": [{
+            "source_id": "src_a",
+            "label": "Track A",
+            "first_downbeat_sec": 0.35,  # at 120 BPM (2 beats/sec) => +0.70 beats
+            "zero_aligned": False,
+            "stems": {"drums": str(drums_wav)},
+        }],
+        "arrangement": {
+            "lanes": [{
+                "lane_id": "lane_d",
+                "name": "Drums",
+                "ableton_bus": "DRUMS",
+                "clips": [{
+                    "clip_id": "c1",
+                    "source_id": "src_a",
+                    "stem": "drums",
+                    "src_start_bar": 1,
+                    "src_length_bars": 4,
+                    "dest_start_bar": 1,
+                    "dest_length_bars": 4,
+                    "loop": True,
+                }],
+                "automation": [],
+            }]
+        },
+    }))
+
+    out_als = tmp_path / "out_align.als"
+    export_als(proj_json, tpl, out_als)
+
+    with gzip.open(out_als, "rb") as f:
+        root = ET.parse(f).getroot()
+
+    drums_tr = root.findall(".//Tracks/AudioTrack")[0]
+    clip = drums_tr.find(".//MainSequencer/Sample/ArrangerAutomation/Events/AudioClip")
+    assert clip.find("./IsWarped").attrib["Value"] == "true"
+    assert clip.find("./Loop/LoopStart").attrib["Value"] == "0.700000"
+    assert clip.find("./Loop/LoopEnd").attrib["Value"] == "16.700000"
+    assert clip.find("./Loop/OutMarker").attrib["Value"] == "16.700000"
+    wms = clip.findall("./WarpMarkers/WarpMarker")
+    assert len(wms) == 2
+    assert wms[0].attrib["SecTime"] == "0" and wms[0].attrib["BeatTime"] == "0"
+    assert math.isclose(float(wms[1].attrib["SecTime"]), 0.5, rel_tol=1e-6)
+    assert wms[1].attrib["BeatTime"] == "1"

@@ -387,9 +387,19 @@ def export_als(
             stem_rel = src["stems"][c["stem"]]
             wav_path = (project_dir / stem_rel).resolve()
 
+            # Compute leading pre-downbeat offset in beats if the source isn't zero-aligned
+            if src.get("zero_aligned"):
+                offset_beats = 0.0
+            else:
+                fd_sec = src.get("first_downbeat_sec")
+                if fd_sec is None:
+                    dbs = src.get("downbeats") or []
+                    fd_sec = float(dbs[0]) if dbs else 0.0
+                offset_beats = max(0.0, float(fd_sec)) * (bpm / 60.0)
+
             dest_start_beats = (float(c["dest_start_bar"]) - 1.0) * beats_per_bar
             dest_len_beats = float(c["dest_length_bars"]) * beats_per_bar
-            src_start_beats = (float(c["src_start_bar"]) - 1.0) * beats_per_bar
+            src_start_beats = (float(c["src_start_bar"]) - 1.0) * beats_per_bar + offset_beats
             src_len_beats = float(c["src_length_bars"]) * beats_per_bar
 
             clip_elem = _configure_clip(

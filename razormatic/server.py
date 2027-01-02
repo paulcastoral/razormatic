@@ -1391,8 +1391,12 @@ def add_v2_source(
     bar1 = float(downbeats[0]) if len(downbeats) else (float(beats[0]) if len(beats) else 0.0)
 
     warp_res = warp_to_grid(data, beats, orig_bpm, use_bpm, bar1)
+    warped_audio = warp_res.audio
+    trim_samples = max(0, int(round(max(0.0, float(warp_res.bar1)) * audio.SR)))
+    if 0 < trim_samples < len(warped_audio):
+        warped_audio = warped_audio[trim_samples:]
     warped_path = src_dir / "warped.wav"
-    audio.save(warped_path, warp_res.audio)
+    audio.save(warped_path, warped_audio)
 
     src_obj = {
         "source_id": source_id,
@@ -1404,6 +1408,8 @@ def add_v2_source(
         "original_key": orig_key,
         "pitch_shift_semitones": 0,
         "warped_audio_path": str(warped_path.relative_to(p.dir)),
+        "first_downbeat_sec": 0.0,
+        "zero_aligned": True,
         "downbeats": [round(float(d), 4) for d in downbeats],
         "stems": {},
         "sections": [],

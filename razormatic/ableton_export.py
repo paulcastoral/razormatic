@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import os
+import re
 import wave
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -82,18 +83,25 @@ def _set_master_bpm(root: ET.Element, bpm: float) -> None:
 
 
 def _read_wav_metadata(wav_path: Path) -> tuple[int, int, int, int]:
-    """Return (file_size_bytes, mtime_int, n_frames, sample_rate) for a WAV file."""
+    """Return (file_size_bytes, mtime_int, n_frames, sample_rate) for any WAV (PCM or float)."""
     st = os.stat(wav_path)
     file_size = int(st.st_size)
     mtime = int(st.st_mtime)
     n_frames = 0
     sample_rate = 44100
     try:
-        with wave.open(str(wav_path), "rb") as wf:
-            n_frames = int(wf.getnframes())
-            sample_rate = int(wf.getframerate())
+        import soundfile as sf
+
+        info = sf.info(str(wav_path))
+        n_frames = int(info.frames)
+        sample_rate = int(info.samplerate)
     except Exception:
-        pass
+        try:
+            with wave.open(str(wav_path), "rb") as wf:
+                n_frames = int(wf.getnframes())
+                sample_rate = int(wf.getframerate())
+        except Exception:
+            pass
     return file_size, mtime, n_frames, sample_rate
 
 
@@ -189,9 +197,9 @@ def _configure_clip(
 
 
 def _norm_to_freq_hz(norm: float) -> float:
-    """Map normalized 0.0-1.0 value to Auto Filter frequency (20-20000 Hz) on a log scale."""
+    """Map normalized 0.0-1.0 value to Auto Filter frequency (20-19999 Hz) on a log scale."""
     clamped = max(0.0, min(1.0, float(norm)))
-    return 20.0 * (1000.0 ** clamped)
+    return max(20.0, min(19999.0, 20.0 * (1000.0 ** clamped)))
 
 
 def _find_autofilter_cutoff_target_id(track: ET.Element) -> str | None:
@@ -266,7 +274,15 @@ def _inject_automation(
         automation_el = ET.SubElement(env, "Automation")
         events_el = ET.SubElement(automation_el, "Events")
 
-        for pt_idx, pt in enumerate(sorted(points, key=lambda p: float(p["bar"]))):
+        sorted_pts = sorted(points, key=lambda p: float(p["bar"]))
+        baseline_val = convert(sorted_pts[0]["value"])
+        # Live 12 requires a baseline FloatEvent at Time="-63072000" before timed points.
+        ET.SubElement(
+            events_el,
+            "FloatEvent",
+            {"Id": "0", "Time": "-63072000", "Value": f"{baseline_val:.6f}"},
+        )
+        for pt_idx, pt in enumerate(sorted_pts, start=1):
             beats = (float(pt["bar"]) - 1.0) * beats_per_bar
             val = convert(pt["value"])
             ET.SubElement(
@@ -284,6 +300,44 @@ def _inject_automation(
         ET.SubElement(view_state, "TimeAndValueTransforms")
 
     return next_id
+
+
+def _short_track_title(label: str | None, fallback: str) -> str:
+    """Turn a raw filename/label into a short, clean Ableton clip title (~24 chars)."""
+    raw = str(label or "").strip()
+    if not raw:
+        return fallback
+    # Strip audio file extension
+    raw = re.sub(r"\.(wav|mp3|flac|m4a|aiff?|ogg)$", "", raw, flags=re.IGNORECASE)
+    # Strip leading track numbers (e.g. "03 ", "1. ", "01 - ", "2-08_")
+    raw = re.sub(r"^\s*\d{1,2}(?:[-_]\d{1,2})?[\s._-]+", "", raw)
+    # Strip trailing Camelot key / BPM tags (e.g. " - 9A - 107", " - 126 BPM")
+    raw = re.sub(r"(?:\s*[-–—]\s*(?:[1-9]|1[0-2])[AB])?(?:\s*[-–—]\s*\d{2,3}(?:\.\d+)?(?:\s*BPM)?)+\s*$", "", raw, flags=re.IGNORECASE)
+    raw = re.sub(r"\s*[-–—]\s*(?:[1-9]|1[0-2])[AB]\s*$", "", raw, flags=re.IGNORECASE)
+    # Clean underscores and collapse whitespace
+    raw = re.sub(r"[_]+", " ", raw)
+    raw = re.sub(r"\s+", " ", raw).strip(" -–—")
+    if not raw:
+        return fallback
+    if len(raw) > 24:
+        cut = raw[:24].rsplit(" ", 1)[0].strip()
+        raw = cut if len(cut) >= 8 else raw[:24].strip()
+    return raw
+
+
+def _format_clip_name(src: dict[str, Any], stem: str, clip_obj: dict[str, Any]) -> str:
+    """Format clip name as '{ShortTrackTitle} · {StemTitle} ({label})'."""
+    src_id = str(src.get("source_id") or "")
+    label = src.get("label")
+    if not label:
+        return f"{src_id}_{stem}"
+    short_title = _short_track_title(label, src_id)
+    stem_title = stem.replace("_", " ").capitalize()
+    base = f"{short_title} · {stem_title}"
+    clip_label = str(clip_obj.get("label") or "").strip()
+    if clip_label:
+        return f"{base} ({clip_label})"
+    return base
 
 
 def export_als(
@@ -319,7 +373,7 @@ def export_als(
         if events is None:
             raise ValueError(f"Track '{bus_name}' has no ArrangerAutomation/Events node.")
 
-        for c in lane.get("clips", []):
+        for c in sorted(lane.get("clips", []), key=lambda x: float(x["dest_start_bar"])):
             src = sources_by_id[c["source_id"]]
             stem_rel = src["stems"][c["stem"]]
             wav_path = (project_dir / stem_rel).resolve()
@@ -333,7 +387,7 @@ def export_als(
                 template_clip=template_clip,
                 clip_id=next_id,
                 wav_path=wav_path,
-                clip_name=f"{src['source_id']}_{c['stem']}",
+                clip_name=_format_clip_name(src, c["stem"], c),
                 dest_start_beats=dest_start_beats,
                 dest_length_beats=dest_len_beats,
                 src_start_beats=src_start_beats,
@@ -358,6 +412,11 @@ def export_als(
     tpl_track = _find_track_by_name(root, "_CLIP_TEMPLATE")
     if tracks_parent is not None and tpl_track is not None:
         tracks_parent.remove(tpl_track)
+
+    # Keep NextPointeeId strictly above every assigned Id in the XML
+    next_pointee = root.find(".//NextPointeeId")
+    if next_pointee is not None:
+        next_pointee.attrib["Value"] = str(max(next_id, _find_next_id(root)))
 
     out_path = Path(output_als_path).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)

@@ -366,6 +366,10 @@ async function openProject(id) {
   S.loaded = null; HV.items = null; HV.kept = new Set(); HV.hover = null; SM.view = null;
   if (HV.prev) endPreview(true);
   S.project = p;
+  if (p.schema_version === 2 && !p.source) {      // standalone v2 Remix project: open straight to Remix tab
+    S.status = S.status || (await api("GET", "/api/status"));
+    return openRemix();
+  }
   if (!p.analysis) {                              // the analysis never finished (closed, or failed): run it again
     const { job } = await api("POST", `/api/projects/${id}/analyze`);
     await runJob(job, `Analyzing ${p.name}`);
@@ -1381,10 +1385,11 @@ function tick() {
 requestAnimationFrame(tick);
 
 document.addEventListener("keydown", async (e) => {
-  if (e.code === "Space" && !e.repeat && Sound.on() && !e.target.matches("input[type=text], input:not([type])")) {
+  if (e.target.matches("input[type=text], input[type=password], input:not([type]), textarea, [contenteditable]")) return;
+  if (e.code === "Space" && !e.repeat && Sound.on()) {
     e.preventDefault(); Sound.stop(); return;                 // whatever is playing, on any tab
   }
-  if (e.target.matches("input[type=number], input[type=text], .tagin, .sname-in")) return;
+  if (e.target.matches("input[type=number], .tagin, .sname-in")) return;
   if (!$("#overlay").classList.contains("hidden")) return;       // a job is running
   if (e.code === "Escape" && SM.open && SM.sel) { SM.sel = null; drawSampleWave(); showSel(); SPlay.selChanged(); return; }
   if (!$("#exportDlg").classList.contains("hidden")) { if (e.code === "Escape") $("#exportDlg").classList.add("hidden"); return; }
@@ -3680,13 +3685,28 @@ function libChanged() {
 function renderLibRow() {
   const box = $("#sLib"), it = SM.data && libOf("sample", SM.sid);
   if (!SM.data) { box.innerHTML = ""; return; }
+  const pinned = !!(SM.data && SM.data.include_in_remix);
+  const pinBtnHtml = `<button class="btn mini remix-pin${pinned ? " on" : ""}" id="sUseRemix" title="Pin this chop for Remix AI arrangements">${pinned ? "✓ In Remix" : "＋ Use in Remix"}</button>`;
+  const bindPinBtn = () => {
+    const pb = $("#sUseRemix");
+    if (pb) pb.onclick = async () => {
+      try {
+        const res = await api("PATCH", `/api/projects/${S.project.id}/samples/${encodeURIComponent(SM.sid)}/remix`, { include_in_remix: !pinned });
+        SM.data.include_in_remix = res.sample.include_in_remix;
+        if (S.project.samples && S.project.samples[SM.sid]) S.project.samples[SM.sid] = res.sample;
+        renderLibRow();
+        flash(res.sample.include_in_remix ? "Pinned for Remix AI" : "Unpinned from Remix AI");
+      } catch (e) { alertErr(e); }
+    };
+  };
   if (!it) {
-    box.innerHTML = `<button class="btn mini" id="libAdd" title="${LIB.labeler ? "CLAP listens and tags it, then it's filed in ~/Razormatic/library by stem, BPM range and tag" : "Files it in ~/Razormatic/library (install transformers for smart tags)"}">＋ Add to library</button>
+    box.innerHTML = `${pinBtnHtml}<button class="btn mini" id="libAdd" title="${LIB.labeler ? "CLAP listens and tags it, then it's filed in ~/Razormatic/library by stem, BPM range and tag" : "Files it in ~/Razormatic/library (install transformers for smart tags)"}">＋ Add to library</button>
       <span class="dim tiny">not in the library</span>`;
     $("#libAdd").onclick = () => addToLib([{ kind: "sample", ref: SM.sid }], "the sample").catch(alertErr);
+    bindPinBtn();
     return;
   }
-  box.innerHTML = `<span class="libstar" title="${esc(it.lib_path)}">★</span>
+  box.innerHTML = `${pinBtnHtml}<span class="libstar" title="${esc(it.lib_path)}">★</span>
     ${it.tags.map((t, i) => `<span class="tagchip${i === 0 ? " first" : ""}" title="${i === 0 ? "The first tag is the folder it's filed under" : ""}${it.scores[t] ? ` · CLAP ${Math.round(it.scores[t] * 100)}%` : " · yours"}">${esc(t)}<button data-x="${i}" title="Remove this tag">×</button></span>`).join("")}
     <input id="libTagIn" class="tagin" placeholder="${it.tags.length ? "+ tag" : "add a tag"}" list="libVocabList" spellcheck="false">
     <div class="spacer"></div>
@@ -3702,6 +3722,7 @@ function renderLibRow() {
   $("#libReveal").onclick = () => api("POST", "/api/library/reveal", { path: it.lib_path }).catch(alertErr);
   $("#libRetag").onclick = () => addToLib([{ kind: "sample", ref: SM.sid }], "the sample").catch(alertErr);
   $("#libRemove").onclick = () => removeFromLib(it).catch(alertErr);
+  bindPinBtn();
 }
 $("#sPadsLib").onclick = () => {
   const refs = SM.pads.map((p, i) => (p ? { kind: "pad", ref: String(i) } : null)).filter(Boolean);
@@ -3995,18 +4016,210 @@ window.addEventListener("unhandledrejection", (e) => { console.error(e.reason); 
 showHome().catch(alertErr);
 
 // ------------------------------------------------------------ Remix tab (v2 cockpit)
+let _rxProjectsCache = [];
+
+function parseCamelot(key) {
+  if (!key || typeof key !== "string") return null;
+  const m = key.trim().toUpperCase().match(/^([1-9]|1[0-2])([AB])$/);
+  if (!m) return null;
+  return { num: parseInt(m[1], 10), letter: m[2] };
+}
+
+function camelotMatch(keyA, keyB) {
+  const a = parseCamelot(keyA);
+  const b = parseCamelot(keyB);
+  if (!a || !b) return "none";
+  if (a.num === b.num && a.letter === b.letter) return "exact";
+  if (a.num === b.num && a.letter !== b.letter) return "harmonic";
+  if (a.letter === b.letter) {
+    const diff = Math.abs(a.num - b.num);
+    if (diff === 1 || diff === 11) return "harmonic";
+  }
+  return "none";
+}
+
+function camelotShiftSemitones(fromKey, toKey) {
+  const a = parseCamelot(fromKey);
+  const b = parseCamelot(toKey);
+  if (!a || !b) return null;
+  if (a.letter !== b.letter) return null;
+  // Each step on the Camelot wheel is +7 semitones (perfect fifth) mod 12
+  let step = (b.num - a.num + 12) % 12;
+  let semi = (step * 7) % 12;
+  if (semi > 6) semi -= 12;
+  return semi;
+}
+
+function rxFormatOption(proj, matchKind) {
+  const name = proj.name || proj.id;
+  const bpm = proj.bpm ? `${Math.round(Number(proj.bpm))} BPM` : "BPM ?";
+  const key = proj.key || "Key ?";
+  const stemTxt = proj.has_stems ? " · Stems ✓" : "";
+  if (matchKind === "exact") return `★ ${name} — ${bpm} · ${key} (Exact)${stemTxt}`;
+  if (matchKind === "harmonic") return `✦ ${name} — ${bpm} · ${key} (Harmonic)${stemTxt}`;
+  return `${name} — ${bpm} · ${key}${stemTxt}`;
+}
+
+function rxRenderPicker(selectId, refKey, refBpm) {
+  const sel = $(selectId);
+  if (!sel) return;
+  const curPid = S.project ? S.project.id : "";
+  const list = (_rxProjectsCache || []).filter((p) => p && p.id && p.id !== curPid);
+  const normRef = parseCamelot(refKey) ? refKey.trim().toUpperCase() : null;
+
+  const optVal = (p) => p.source_id ? `${p.id}::${p.source_id}` : p.id;
+  if (!normRef) {
+    sel.innerHTML = `<option value="">Select previous track…</option>` +
+      list.map((p) => `<option value="${esc(optVal(p))}">${esc(rxFormatOption(p, "none"))}</option>`).join("");
+    return;
+  }
+
+  const bpmDist = (p) => (refBpm && p.bpm ? Math.abs(Number(p.bpm) - Number(refBpm)) : 999);
+  const matches = [];
+  const others = [];
+  for (const p of list) {
+    const mk = camelotMatch(normRef, p.key);
+    if (mk === "exact" || mk === "harmonic") matches.push({ p, mk });
+    else others.push(p);
+  }
+  matches.sort((a, b) => {
+    if (a.mk !== b.mk) return a.mk === "exact" ? -1 : 1;
+    return bpmDist(a.p) - bpmDist(b.p);
+  });
+
+  let html = `<option value="">Select previous track…</option>`;
+  if (matches.length) {
+    html += `<optgroup label="${esc(`Harmonic Matches (for ${normRef})`)}">` +
+      matches.map(({ p, mk }) => `<option value="${esc(optVal(p))}">${esc(rxFormatOption(p, mk))}</option>`).join("") +
+      `</optgroup>`;
+  }
+  if (others.length) {
+    html += `<optgroup label="All Other Tracks">` +
+      others.map((p) => `<option value="${esc(optVal(p))}">${esc(rxFormatOption(p, "none"))}</option>`).join("") +
+      `</optgroup>`;
+  }
+  sel.innerHTML = html;
+}
+
+function rxRenderPickers() {
+  const { primary, donor } = rxSourcesByRole();
+  const master = (S.project && S.project.master) || {};
+  const refForB = (primary && primary.original_key) || master.key || null;
+  const bpmForB = (primary && primary.original_bpm) || master.bpm || null;
+  const refForA = (donor && donor.original_key) || null;
+  const bpmForA = (donor && donor.original_bpm) || master.bpm || null;
+  rxRenderPicker("#rxPickDonor", refForB, bpmForB);
+  rxRenderPicker("#rxPickPrimary", refForA, bpmForA);
+}
+
+function rxRenderCompat() {
+  const el = $("#rxCompat");
+  if (!el) return;
+  const { primary, donor } = rxSourcesByRole();
+  if (!primary || !donor) {
+    el.classList.add("hidden");
+    return;
+  }
+  const kA = primary.original_key;
+  const kB = donor.original_key;
+  const mk = camelotMatch(kA, kB);
+  el.classList.remove("hidden", "exact", "harmonic", "shift", "mismatch");
+  if (mk === "exact") {
+    el.classList.add("exact");
+    el.textContent = `★ Exact Match: ${kA} ↔ ${kB}`;
+  } else if (mk === "harmonic") {
+    el.classList.add("harmonic");
+    el.textContent = `✦ Harmonic Match: ${kA} ↔ ${kB}`;
+  } else {
+    const semi = camelotShiftSemitones(kB, kA);
+    if (semi !== null) {
+      el.classList.add("shift");
+      const sign = semi > 0 ? "+" : "";
+      el.textContent = `Key Shift: ${sign}${semi} st (${kA || "?"} ↔ ${kB || "?"})`;
+    } else {
+      el.classList.add("mismatch");
+      el.textContent = `Mismatch: ${kA || "?"} ↔ ${kB || "?"}`;
+    }
+  }
+}
+
+async function rxLoadProjects() {
+  try {
+    _rxProjectsCache = await api("GET", "/api/sources/library");
+  } catch (_) {
+    try {
+      _rxProjectsCache = await api("GET", "/api/projects");
+    } catch (_2) {
+      _rxProjectsCache = [];
+    }
+  }
+  rxRenderPickers();
+}
+
+async function rxPickPrevious(role, rawVal) {
+  if (!S.project || !rawVal) return;
+  const [srcPid, srcId] = rawVal.includes("::") ? rawVal.split("::", 2) : [rawVal, null];
+  const trackName = role === "primary" ? "Track A" : "Track B";
+  const status = $("#rxStatus");
+  rxSetCardState(role, "Loading…", "busy", `Loading previous track…`, "busy");
+  if (status) status.textContent = `Attaching track as ${trackName}…`;
+  try {
+    const payload = { source_project_id: srcPid, role };
+    if (srcId) payload.source_id = srcId;
+    const res = await api("POST", `/api/projects/${S.project.id}/sources/from-project`, payload);
+    S.project = await api("GET", `/api/projects/${S.project.id}`);
+    renderRemix();
+    if (status) status.textContent = `Loaded ${trackName}: ${res.source.label} (${res.source.original_bpm} BPM, ${res.source.original_key || "key ?"})`;
+  } catch (e) {
+    rxSetCardState(role, "Error", "busy", `Failed: ${e.message || e}`, "err");
+    if (status) status.textContent = `Error: ${e.message || e}`;
+    alertErr(e);
+  }
+}
+
+function rxCurrentMasterBpm() {
+  const inp = $("#rmMasterBpm");
+  const fromInp = inp ? parseFloat(inp.value) : NaN;
+  if (!isNaN(fromInp) && fromInp >= 60 && fromInp <= 200) return fromInp;
+  return (S.project && S.project.master && Number(S.project.master.bpm)) || 126;
+}
+
 const RX_PRESETS = {
-  razormaid: "Build a 6-minute Razormaid-style club edit at 126 BPM. 32-bar DJ intro using Track B drums, tease Track A's chorus vocals at bar 17 with a high-pass sweep, drop into Track A's verse at bar 33 with Track B's drums and bass, and finish with a 16-bar DJ outro.",
-  drumswap: "Keep Track A's full song structure, mute Track A's original drums, and lock Track B's drums underneath with high-pass filter sweeps before every chorus.",
-  dub: "Strip out the verses. Build a hypnotic club dub using Track B's drums and bass, bringing in Track A's synths and occasional vocal chops from the highest-energy chorus.",
-  djtool: "Create a tight 96-bar peak-time DJ tool: 8-bar drum intro, straight into Track A's biggest chorus layered over Track B's groove, 8-bar breakdown with filter sweep, final drop, and 8-bar mix-out.",
+  razormaid: "Build an extended Razormaid-style club edit. Start with a 32-bar DJ intro using Track B's drums, teasing Track A's chorus vocals at bar 17 with a high-pass filter sweep. Drop into Track A's verse at bar 33 over Track B's drums and bass, build tension with a 4-bar high-pass sweep into the chorus, include a stripped-back 16-bar vocal/synth breakdown in the middle, hit one final peak chorus, and finish with a clean 16-bar drum outro.",
+  drumswap: "Keep Track A's full original song structure from start to finish, but mute Track A's original drums and bass. Lock Track B's drums and bass underneath the entire arrangement, adding 4-bar high-pass filter sweeps on the drums right before each chorus to make the drops hit harder.",
+  dub: "Strip out the verses and build a hypnotic club dub. Run Track B's drums and bass as a steady groove, weave in Track A's synths/other stem with slow low-pass filter sweeps, and drop in short, filtered vocal chops from Track A's highest-energy chorus every 16 bars.",
+  djtool: "Create a tight 96-bar peak-time DJ tool: 8-bar drum intro from Track B, straight into Track A's highest-energy chorus layered over Track B's groove, an 8-bar breakdown with a rising high-pass sweep, a final full-energy drop, and an 8-bar mix-out.",
+  mashup: "Use Track B's drums, bass, and synths as the full instrumental bed, and lay Track A's vocals cleanly on top. Give a 16-bar instrumental DJ intro before the vocals enter, slightly lower Track B's synths (-3 dB) whenever Track A's vocals are active, and end with a 16-bar instrumental outro.",
+  extended: "Using only Track A's stems, create a DJ-friendly extended edit. Build a 16-bar DJ intro by looping Track A's cleanest drum section with a gradual low-pass filter opening, transition smoothly into the original song's verse and chorus structure, and add a 16-bar drum-only mix-out at the end.",
+  breakbeat: "Build a punchy breakbeat/electro club rework. Start with a 16-bar stripped drum intro from Track B, bring in Track B's bassline at bar 17, and chop Track A's vocals and synths into tight 4-bar and 8-bar stabs over the groove. Drop the drums completely for 2 bars before every major chorus hit, use sharp high-pass filter sweeps on transitions, and close with a 16-bar beat-only outro.",
+  disco12: "Transform Track A into a classic extended 12-inch disco mix. Open with a 32-bar groove intro layering Track B's drums with Track A's bass and a slow low-pass filter opening on Track A's synths. Let Track A's main verse and chorus breathe, then build an extended 32-bar mid-track breakdown—16 bars of just vocals, bass, and synths, followed by a 16-bar drum rebuild—before launching into a final double chorus and a 24-bar groove outro.",
 };
+
+function rxPresetText(key) {
+  return RX_PRESETS[key] || "";
+}
 
 function rxSourcesByRole() {
   const sources = (S.project && Array.isArray(S.project.sources)) ? S.project.sources : [];
-  const primary = sources.find((s) => s.role === "primary") || null;
-  const donor = sources.find((s) => s.role === "donor") || null;
-  return { primary, donor, all: sources };
+  const rev = [...sources].reverse();
+  const primary = rev.find((s) => s.role === "primary") || null;
+  const donor = rev.find((s) => s.role === "donor") || null;
+  const active = [primary, donor].filter(Boolean);
+  return { primary, donor, all: active.length ? active : sources };
+}
+
+function rxSetCardState(role, badgeText, badgeKind, statusText, statusKind) {
+  const cap = role === "primary" ? "Primary" : "Donor";
+  const badge = $(`#rxBadge${cap}`);
+  const state = $(`#rxState${cap}`);
+  if (badge && badgeText !== null) {
+    badge.textContent = badgeText;
+    badge.className = `rxbadge${badgeKind ? ` ${badgeKind}` : ""}`;
+  }
+  if (state && statusText !== null) {
+    state.textContent = statusText;
+    state.className = `rxcardstatus small mono${statusKind ? ` ${statusKind}` : ""}`;
+  }
 }
 
 function rxRenderCard(role, src) {
@@ -4014,15 +4227,27 @@ function rxRenderCard(role, src) {
   const drop = $(`#rxDrop${cap}`);
   const stats = $(`#rxStats${cap}`);
   const secs = $(`#rxSecs${cap}`);
+  const hls = $(`#rxHl${cap}`);
   if (!drop || !stats || !secs) return;
   if (!src) {
-    drop.textContent = role === "primary" ? "Drop Track A audio here (or click Upload)" : "Drop Track B audio here (or click Upload)";
+    drop.textContent = role === "primary" ? "Drop Track A audio here (or click to choose)" : "Drop Track B audio here (or click to choose)";
     stats.innerHTML = "";
     secs.innerHTML = "";
+    if (hls) hls.innerHTML = "";
+    rxSetCardState(role, "Empty", "", "", "");
     return;
   }
   drop.textContent = `${src.label || src.source_id} (${src.source_id})`;
   const stemKeys = Object.keys(src.stems || {}).filter((k) => k !== "model");
+  const secList = Array.isArray(src.sections) ? src.sections : [];
+  const isReady = stemKeys.length > 0 && secList.length > 0;
+  if (isReady) {
+    rxSetCardState(role, "✓ Ready", "ready", `${stemKeys.length} stems · ${secList.length} sections ready`, "");
+  } else if (stemKeys.length > 0) {
+    rxSetCardState(role, "Stems done", "loaded", "Run Prep All to finish section detection", "");
+  } else {
+    rxSetCardState(role, "✓ Loaded", "loaded", "Analyzed & warped · click Prep All for stems & sections", "");
+  }
   const chips = [
     `<span class="chip mono">${src.original_bpm ? `${Number(src.original_bpm).toFixed(1)} BPM` : "BPM ?"}</span>`,
     `<span class="chip">${esc(src.original_key || "Key ?")}</span>`,
@@ -4032,10 +4257,18 @@ function rxRenderCard(role, src) {
       : `<span class="chip">No stems yet</span>`,
   ];
   stats.innerHTML = chips.join("");
-  const secList = Array.isArray(src.sections) ? src.sections : [];
   secs.innerHTML = secList.length
     ? secList.map((s) => `<span class="rxpill" title="Bars ${s.start_bar}–${s.end_bar} · Energy ${s.energy ?? ""}">${esc(s.label)} ${s.start_bar}–${s.end_bar}</span>`).join("")
     : `<span class="dim small">No sections detected yet</span>`;
+  if (hls) {
+    const hlList = Array.isArray(src.highlights) ? src.highlights : [];
+    const hlIcon = { spoken_word: "🗣 Spoken", vocal_hook: "🎤 Hook", chant: "📣 Chant", ad_lib: "✨ Ad-lib", instrumental_hook: "🎹 Riff" };
+    hls.innerHTML = hlList.map((h) => {
+      const tip = [h.transcript_or_desc || "", h.remix_tip ? `Tip: ${h.remix_tip}` : ""].filter(Boolean).join(" · ");
+      const lbl = hlIcon[h.type] || h.type;
+      return `<span class="rxhl ${esc(h.type || "")}" title="${esc(tip)}">${lbl} ${h.start_bar}–${h.end_bar}</span>`;
+    }).join("");
+  }
 }
 
 function renderRemix() {
@@ -4046,7 +4279,82 @@ function renderRemix() {
   const master = S.project.master;
   const meta = $("#rxMeta");
   if (meta && master) {
-    meta.textContent = `Project: ${S.project.id} · Master ${master.bpm} BPM · ${master.key || "—"} · ${master.total_bars || 160} bars`;
+    meta.textContent = `Project: ${S.project.id} · ${master.key || "—"} · ${master.total_bars || 160} bars`;
+  }
+  const bpmIn = $("#rmMasterBpm");
+  if (bpmIn && master && master.bpm && document.activeElement !== bpmIn) {
+    bpmIn.value = Number(master.bpm);
+  }
+  const btnA = $("#rmBpmA");
+  const btnB = $("#rmBpmB");
+  if (btnA) {
+    btnA.classList.toggle("hidden", !(primary && primary.original_bpm));
+    if (primary && primary.original_bpm) btnA.title = `Match Master BPM to Track A (${Number(primary.original_bpm).toFixed(1)} BPM)`;
+  }
+  if (btnB) {
+    btnB.classList.toggle("hidden", !(donor && donor.original_bpm));
+    if (donor && donor.original_bpm) btnB.title = `Match Master BPM to Track B (${Number(donor.original_bpm).toFixed(1)} BPM)`;
+  }
+  rxRenderCompat();
+  rxRenderPickers();
+  rxRenderPinnedChops();
+}
+
+function rxRenderPinnedChops() {
+  const el = $("#rxPinned");
+  if (!el) return;
+  const samples = (S.project && S.project.samples) || {};
+  const pinned = Object.entries(samples).filter(([, s]) => s && s.include_in_remix);
+  if (!pinned.length) {
+    el.classList.add("hidden");
+    el.innerHTML = "";
+    return;
+  }
+  el.classList.remove("hidden");
+  el.innerHTML = `<span class="lbl">PINNED CHOPS</span>` + pinned.map(([sid, s]) => {
+    const bars = (s.start_bar && s.end_bar) ? ` ${s.start_bar}–${s.end_bar}` : "";
+    const stem = s.stem || s.lane || "";
+    return `<span class="rxpinchip" title="${esc(`${s.name || sid} · ${stem}${bars}`)}">${esc(s.name || sid)}<small class="dim">${esc(stem ? ` · ${stem}` : "")}${bars}</small><button data-unpin="${esc(sid)}" title="Remove from Remix AI">×</button></span>`;
+  }).join("");
+  el.querySelectorAll("[data-unpin]").forEach((b) => {
+    b.onclick = async () => {
+      try {
+        const sid = b.dataset.unpin;
+        await api("PATCH", `/api/projects/${S.project.id}/samples/${encodeURIComponent(sid)}/remix`, { include_in_remix: false });
+        if (S.project.samples && S.project.samples[sid]) S.project.samples[sid].include_in_remix = false;
+        rxRenderPinnedChops();
+      } catch (e) { alertErr(e); }
+    };
+  });
+}
+
+async function rxApplyMasterBpm(bpmVal) {
+  if (!S.project) return;
+  const bpm = parseFloat(bpmVal);
+  if (isNaN(bpm) || bpm < 60 || bpm > 200) {
+    flash("Master BPM must be between 60 and 200");
+    return;
+  }
+  const status = $("#rxStatus");
+  const btn = $("#rmMasterApply");
+  if (btn) btn.disabled = true;
+  if (status) status.textContent = `Updating Master BPM to ${bpm} and re-warping…`;
+  try {
+    const updated = await api("PATCH", `/api/projects/${S.project.id}/master`, { bpm, rewarp: true });
+    S.project = updated;
+    renderRemix();
+    const presetSel = $("#rxPreset");
+    if (presetSel && presetSel.value && $("#rxPrompt")) {
+      $("#rxPrompt").value = rxPresetText(presetSel.value);
+    }
+    const n = (updated.rewarped_sources || []).length;
+    if (status) status.textContent = `Master BPM set to ${bpm}${n ? ` (re-warped ${n} source(s))` : ""}.`;
+    flash(`Master BPM: ${bpm}`);
+  } catch (e) {
+    if (status) status.textContent = `BPM error: ${e.message || e}`;
+    alertErr(e);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -4057,7 +4365,7 @@ async function rxRefreshKeyStatus() {
     const badge = $("#rxKeyBadge");
     const form = $("#rxKeyForm");
     if (badge) {
-      badge.textContent = ok ? `Gemini key: configured (${st.gemini_model || "gemini-2.5-flash"})` : "Gemini key: not set";
+      badge.textContent = ok ? `Gemini key: configured (${st.gemini_model || "gemini-3.5-flash-lite"})` : "Gemini key: not set";
       badge.classList.toggle("ok", ok);
       badge.classList.toggle("warn", !ok);
     }
@@ -4085,13 +4393,26 @@ async function rxGenerateRemix() {
   if (!promptText) return flash("Select a starter prompt or enter remix instructions first");
   const status = $("#rxStatus");
   const btn = $("#rxGenerate");
+  const selModel = ($("#rxModel") && $("#rxModel").value) || "gemini-3.5-flash";
+  const t0 = Date.now();
+  const timer = setInterval(() => {
+    const secs = Math.floor((Date.now() - t0) / 1000);
+    if (status) status.textContent = `Generating with ${selModel} & exporting .als… (${secs}s)`;
+  }, 1000);
   if (btn) btn.disabled = true;
-  if (status) status.textContent = "Generating arrangement with Gemini & exporting .als…";
+  if (status) status.textContent = `Generating with ${selModel} & exporting .als… (0s)`;
   try {
-    const r = await api("POST", `/api/projects/${S.project.id}/remix-generate`, {
-      prompt: promptText,
-      auto_export: true,
+    const ctrl = new AbortController();
+    const abortId = setTimeout(() => ctrl.abort(), 75000);
+    const resp = await fetch(`/api/projects/${S.project.id}/remix-generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: promptText, auto_export: true, model: selModel }),
+      signal: ctrl.signal,
     });
+    clearTimeout(abortId);
+    if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).detail || resp.statusText);
+    const r = await resp.json();
     S.project = await api("GET", `/api/projects/${S.project.id}`);
     renderRemix();
     const parts = [`Generated ${r.lane_count} lane(s), ${r.clip_count} clip(s)`];
@@ -4099,9 +4420,13 @@ async function rxGenerateRemix() {
     if (status) status.textContent = parts.join(" ");
     flash(`Generated ${r.lane_count} lanes / ${r.clip_count} clips`);
   } catch (e) {
-    if (status) status.textContent = `Generate error: ${e.message || e}`;
-    alertErr(e);
+    const msg = e && e.name === "AbortError"
+      ? `Timed out after 75s on ${selModel}. Try switching to gemini-3.5-flash-lite (fast).`
+      : (e.message || e);
+    if (status) status.textContent = `Generate error: ${msg}`;
+    alertErr(new Error(msg));
   } finally {
+    clearInterval(timer);
     if (btn) btn.disabled = false;
   }
 }
@@ -4114,12 +4439,33 @@ async function openRemix() {
   } catch (_) {}
   renderRemix();
   rxRefreshKeyStatus();
+  rxLoadProjects();
+}
+
+let _rxUploading = 0;
+function rxSyncPrepBtn() {
+  const btn = $("#rxPrepAll");
+  if (!btn) return;
+  if (_rxUploading > 0) {
+    btn.disabled = true;
+    btn.textContent = "Analyzing tracks…";
+  } else {
+    btn.disabled = false;
+    btn.textContent = "Prep All (Warp + Stems + Sections)";
+  }
 }
 
 async function rxUploadSource(role, file) {
   if (!S.project || !file) return;
   const status = $("#rxStatus");
-  if (status) status.textContent = `Uploading & analyzing ${role === "primary" ? "Track A" : "Track B"} (${file.name})…`;
+  const trackName = role === "primary" ? "Track A" : "Track B";
+  const cap = role === "primary" ? "Primary" : "Donor";
+  const drop = $(`#rxDrop${cap}`);
+  if (drop) drop.textContent = file.name;
+  _rxUploading++;
+  rxSyncPrepBtn();
+  rxSetCardState(role, "Analyzing…", "busy", `Uploading, tracking beats & warping ${file.name}…`, "busy");
+  if (status) status.textContent = `Uploading & analyzing ${trackName} (${file.name})…`;
   try {
     const fd = new FormData();
     fd.append("file", file);
@@ -4131,10 +4477,14 @@ async function rxUploadSource(role, file) {
     const data = await r.json();
     S.project = await api("GET", `/api/projects/${S.project.id}`);
     renderRemix();
-    if (status) status.textContent = `Loaded ${data.source.source_id} (${data.source.label}) — ${data.source.original_bpm} BPM, ${data.source.original_key || "key ?"}`;
+    if (status) status.textContent = `Loaded ${trackName}: ${data.source.source_id} (${data.source.label}) — ${data.source.original_bpm} BPM, ${data.source.original_key || "key ?"}`;
   } catch (e) {
+    rxSetCardState(role, "Error", "busy", `Failed: ${e.message || e}`, "err");
     if (status) status.textContent = `Error: ${e.message || e}`;
     alertErr(e);
+  } finally {
+    _rxUploading = Math.max(0, _rxUploading - 1);
+    rxSyncPrepBtn();
   }
 }
 
@@ -4150,14 +4500,28 @@ async function rxPrepAll() {
   const btn = $("#rxPrepAll");
   if (btn) btn.disabled = true;
   try {
+    const qualityModels = { demucs: "htdemucs", demucs_ft: "htdemucs_ft", fast: "v1-Small", clean: "v1-Large", fission_cloud: "v1-Large (Modal)", inst: "deformer" };
+    const wantModel = qualityModels[quality] || quality;
+    let prepped = 0;
     for (const s of all) {
-      if (status) status.textContent = `Prepping ${s.source_id} (${s.label}): stems (${quality}) + sections…`;
-      await api("POST", `/api/projects/${S.project.id}/sources/${encodeURIComponent(s.source_id)}/prep`, { quality });
+      const stemKeys = Object.keys(s.stems || {}).filter((k) => k !== "model");
+      const secList = Array.isArray(s.sections) ? s.sections : [];
+      const curModel = (s.stems && s.stems.model) || "";
+      if (stemKeys.length > 0 && secList.length > 0 && curModel === wantModel) continue; // already ready at this quality
+      const role = s.role === "primary" ? "primary" : "donor";
+      const label = role === "primary" ? "Track A" : "Track B";
+      rxSetCardState(role, "Prepping…", "busy", `Splitting stems (${quality}) & detecting sections…`, "busy");
+      if (status) status.textContent = `Prepping ${label} (${s.label}): stems (${quality}) + sections…`;
+      const res = await api("POST", `/api/projects/${S.project.id}/sources/${encodeURIComponent(s.source_id)}/prep`, { quality });
+      if (res && res.job) {
+        await runJob(res.job, `Prepping ${label} · ${s.label}`);
+      }
+      S.project = await api("GET", `/api/projects/${S.project.id}`);
+      renderRemix();
+      prepped++;
     }
-    S.project = await api("GET", `/api/projects/${S.project.id}`);
-    renderRemix();
-    if (status) status.textContent = `Prep complete for ${all.length} source(s).`;
-    flash("Prep complete");
+    if (status) status.textContent = prepped ? `✓ Prep complete for ${prepped} source(s).` : "✓ Both tracks are already ready.";
+    flash(prepped ? "Prep complete" : "Already prepped");
   } catch (e) {
     if (status) status.textContent = `Prep error: ${e.message || e}`;
     alertErr(e);
@@ -4217,9 +4581,22 @@ async function rxOpenAls() {
   }
 }
 
-function rxBindCard(cardId, inputId, role) {
+function rxBindCard(cardId, inputId, btnId, dropId, role) {
   const card = $(cardId);
   const input = $(inputId);
+  const btn = $(btnId);
+  const dropEl = $(dropId);
+  const openPicker = () => {
+    if (!S.project) return alertErr(new Error("Open a project first before adding Track A or Track B."));
+    if (input) input.click();
+  };
+  if (btn) btn.addEventListener("click", openPicker);
+  if (dropEl) {
+    dropEl.addEventListener("click", openPicker);
+    dropEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openPicker(); }
+    });
+  }
   if (input) {
     input.addEventListener("change", () => {
       if (input.files && input.files[0]) rxUploadSource(role, input.files[0]);
@@ -4227,24 +4604,97 @@ function rxBindCard(cardId, inputId, role) {
     });
   }
   if (card) {
-    card.addEventListener("dragover", (e) => { e.preventDefault(); card.classList.add("over"); });
-    card.addEventListener("dragleave", () => card.classList.remove("over"));
-    card.addEventListener("drop", (e) => {
+    let depth = 0;
+    const onDragEnter = (e) => {
       e.preventDefault();
+      e.stopPropagation();
+      depth++;
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      card.classList.add("over");
+    };
+    const onDragOver = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      card.classList.add("over");
+    };
+    const onDragLeave = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) card.classList.remove("over");
+    };
+    const onDrop = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      depth = 0;
       card.classList.remove("over");
       const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
       if (f) rxUploadSource(role, f);
-    });
+    };
+    card.addEventListener("dragenter", onDragEnter);
+    card.addEventListener("dragover", onDragOver);
+    card.addEventListener("dragleave", onDragLeave);
+    card.addEventListener("drop", onDrop);
   }
 }
 
-rxBindCard("#rxCardPrimary", "#rxFilePrimary", "primary");
-rxBindCard("#rxCardDonor", "#rxFileDonor", "donor");
+rxBindCard("#rxCardPrimary", "#rxFilePrimary", "#rxBtnPrimary", "#rxDropPrimary", "primary");
+rxBindCard("#rxCardDonor", "#rxFileDonor", "#rxBtnDonor", "#rxDropDonor", "donor");
+if ($("#rxPickPrimary")) {
+  $("#rxPickPrimary").addEventListener("change", (e) => {
+    const pid = e.target.value;
+    e.target.value = "";
+    if (pid) rxPickPrevious("primary", pid);
+  });
+}
+if ($("#rxPickDonor")) {
+  $("#rxPickDonor").addEventListener("change", (e) => {
+    const pid = e.target.value;
+    e.target.value = "";
+    if (pid) rxPickPrevious("donor", pid);
+  });
+}
 if ($("#rxPreset")) {
   $("#rxPreset").addEventListener("change", (e) => {
     const val = e.target.value;
-    if (val && RX_PRESETS[val] && $("#rxPrompt")) $("#rxPrompt").value = RX_PRESETS[val];
+    if (val && $("#rxPrompt")) $("#rxPrompt").value = rxPresetText(val);
   });
+}
+if ($("#rmMasterApply")) {
+  $("#rmMasterApply").onclick = () => {
+    const inp = $("#rmMasterBpm");
+    if (inp) rxApplyMasterBpm(inp.value);
+  };
+}
+if ($("#rmMasterBpm")) {
+  $("#rmMasterBpm").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); rxApplyMasterBpm(e.target.value); }
+  });
+}
+if ($("#rmBpmA")) {
+  $("#rmBpmA").onclick = () => {
+    const { primary } = rxSourcesByRole();
+    if (primary && primary.original_bpm) rxApplyMasterBpm(Math.round(Number(primary.original_bpm) * 10) / 10);
+  };
+}
+if ($("#rmBpmB")) {
+  $("#rmBpmB").onclick = () => {
+    const { donor } = rxSourcesByRole();
+    if (donor && donor.original_bpm) rxApplyMasterBpm(Math.round(Number(donor.original_bpm) * 10) / 10);
+  };
+}
+if ($("#newRemixBtn")) {
+  $("#newRemixBtn").onclick = async () => {
+    try {
+      const p = await api("POST", "/api/projects/remix", {});
+      S.project = p;
+      S.loaded = null;
+      await openRemix();
+    } catch (e) {
+      alertErr(e);
+    }
+  };
 }
 if ($("#rxPrepAll")) $("#rxPrepAll").onclick = () => rxPrepAll();
 if ($("#rxGenerate")) $("#rxGenerate").onclick = () => rxGenerateRemix();
@@ -4252,3 +4702,36 @@ if ($("#rxKeySave")) $("#rxKeySave").onclick = () => rxSaveKey();
 if ($("#rxCopyPrompt")) $("#rxCopyPrompt").onclick = () => rxCopyPrompt();
 if ($("#rxExportAls")) $("#rxExportAls").onclick = () => rxExportAls();
 if ($("#rxRevealAls")) $("#rxRevealAls").onclick = () => rxOpenAls();
+
+// ------------------------------------------------------------ frameless window controls
+(function initWinControls() {
+  const pinBtn = $("#winPinBtn");
+  const closeBtn = $("#winCloseBtn");
+  const hasApi = () => !!(window.pywebview && window.pywebview.api);
+  if (pinBtn) {
+    pinBtn.onclick = async () => {
+      if (!hasApi()) return flash("Pin toggle works in the desktop app window");
+      try {
+        const on = await window.pywebview.api.toggle_on_top();
+        pinBtn.classList.toggle("on", !!on);
+        pinBtn.title = on ? "Always on top: ON (click to unpin)" : "Always on top: OFF (click to pin)";
+      } catch (_) {}
+    };
+  }
+  if (closeBtn) {
+    closeBtn.onclick = async () => {
+      if (hasApi()) {
+        try { await window.pywebview.api.close(); return; } catch (_) {}
+      }
+      window.close();
+    };
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.metaKey && (e.key === "q" || e.key === "w" || e.key === "Q" || e.key === "W")) {
+      if (hasApi()) {
+        e.preventDefault();
+        window.pywebview.api.close().catch(() => {});
+      }
+    }
+  });
+})();

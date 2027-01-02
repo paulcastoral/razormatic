@@ -836,7 +836,9 @@ input.big::-webkit-inner-spin-button,input.big::-webkit-outer-spin-button{-webki
 @media (max-width:860px){.rxgrid{grid-template-columns:1fr}}
 .rxcard{padding:14px;border:1px solid var(--line);border-radius:10px;background:var(--panel);display:flex;flex-direction:column;gap:10px;min-width:0}
 .rxcard.over{border-color:var(--accent);background:#2a1d14}
-.rxdrop{border:1px dashed var(--line2);border-radius:8px;padding:14px 12px;color:var(--dim);text-align:center;background:var(--panel2);font-size:12px}
+.rxdrop{border:1px dashed var(--line2);border-radius:8px;padding:18px 12px;color:var(--dim);text-align:center;background:var(--panel2);font-size:12px;cursor:pointer;transition:border-color .15s,background .15s}
+.rxdrop:hover{border-color:#5a5d64;color:var(--ink)}
+.rxcard.over .rxdrop{border-color:var(--accent);background:#2a1d14;color:var(--ink)}
 .rxstats{display:flex;flex-wrap:wrap;gap:6px;font-size:11px;color:var(--dim)}
 .rxstats .chip{padding:2px 8px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);color:var(--ink)}
 .rxstats .chip.ok{color:var(--good)}
@@ -851,3 +853,39 @@ input.big::-webkit-inner-spin-button,input.big::-webkit-outer-spin-button{-webki
 .rxkeybadge.ok{color:var(--good)}
 .rxkeybadge.warn{color:var(--warn)}
 .rxkeyin{background:var(--panel2);border:1px solid var(--line2);border-radius:6px;padding:4px 8px;font-size:12px;width:220px}
+.rxbadge{font-size:10px;padding:2px 7px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);color:var(--dim);font-weight:600;letter-spacing:.03em}
+.rxbadge.ready{background:#1f3a2a;border-color:#2f6244;color:var(--good)}
+.rxbadge.busy{background:#2b2416;border-color:#6b5426;color:var(--warn)}
+.rxbadge.loaded{background:#1e2430;border-color:#3a465c;color:#9cc0ff}
+.rxcardstatus{min-height:14px;font-size:11px;color:var(--dim)}
+.rxcardstatus.busy{color:var(--warn)}
+.rxcardstatus.err{color:#f0a0aa}
+.rxpicker{width:100%;font-size:12px;padding:5px 8px;background:var(--panel2);border:1px solid var(--line2);border-radius:6px;color:var(--ink)}
+.rxcompat{align-self:center;font-size:12px;font-weight:600;padding:4px 12px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);color:var(--dim)}
+.rxcompat.exact,.rxcompat.harmonic{background:#1f3a2a;border-color:#2f6244;color:var(--good)}
+.rxcompat.shift,.rxcompat.mismatch{background:#2b2416;border-color:#6b5426;color:var(--warn)}
+.rxmetarow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:2px}
+.rmbpmwrap{display:inline-flex;align-items:center;gap:5px}
+.rmbpmin{width:70px;padding:3px 6px;font-size:12px;background:var(--panel2);border:1px solid var(--line2);border-radius:6px;color:var(--ink)}
+.rxhighlights{display:flex;flex-wrap:wrap;gap:5px}
+.rxhl{font-size:10px;padding:2px 7px;border-radius:999px;background:#231f2e;border:1px solid #493b68;color:#d6c7ff;letter-spacing:.02em;cursor:help}
+.rxhl.spoken_word{background:#2c2218;border-color:#6b4f2a;color:#ffd8a8}
+.rxhl.vocal_hook{background:#1b2c26;border-color:#2e6552;color:#9ff0d1}
+.rxpinned{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);font-size:11px}
+.rxpinchip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;background:#262133;border:1px solid #4c3f6f;color:#ded2ff}
+.rxpinchip button{border:none;background:none;color:var(--dim);cursor:pointer;padding:0 2px;font-size:12px}
+.rxpinchip button:hover{color:var(--ink)}
+.btn.remix-pin.on{background:#1f3a2a;border-color:#2f6244;color:var(--good)}
+/* frameless window controls & drag region */
+.top.pywebview-drag-region{-webkit-app-region:drag;user-select:none}
+.top.pywebview-drag-region a,
+.top.pywebview-drag-region button,
+.top.pywebview-drag-region input,
+.top.pywebview-drag-region select,
+.top.pywebview-drag-region .outmenu{-webkit-app-region:no-drag}
+.winctrls{display:flex;align-items:center;gap:4px;margin-left:4px;flex:none}
+.winctrl{width:26px;height:26px;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:12px;border-color:transparent;background:transparent;color:var(--dim)}
+.winctrl:hover{background:var(--panel2);border-color:var(--line2);color:var(--ink)}
+.winctrl.on{color:var(--accent)}
+.winctrl.close{font-size:16px;line-height:1}
+.winctrl.close:hover{background:#472227;border-color:#7d333c;color:#ffadb5}

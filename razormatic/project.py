@@ -990,6 +990,151 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin, RebuildMixin):
         self.save()
         return lane
 
+    @staticmethod
+    def _link_or_copy(src: Path, dest: Path) -> None:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.exists() or dest.is_symlink():
+            if dest.resolve() == src.resolve():
+                return
+            dest.unlink()
+        try:
+            os.link(src, dest)
+        except OSError:
+            shutil.copy2(src, dest)
+
+    def _sync_primary_legacy_stems(
+        self,
+        src: dict,
+        stem_files: dict[str, Path],
+        quality: str,
+        overwrite_waves: bool = False,
+    ) -> None:
+        """Mirror a primary v2 source's stems & warped audio into top-level legacy fields
+        so Sampler/Harvest, Flip, Arrange, and DJS-1000 can use them immediately."""
+        warped = self.path(src["warped_audio_path"]) if src.get("warped_audio_path") else None
+        if warped is not None and warped.exists():
+            legacy_warped = self.path("warped.wav")
+            if not legacy_warped.exists() or overwrite_waves:
+                self._link_or_copy(warped, legacy_warped)
+            wave_mix = self.path("wave_mix.json")
+            if not wave_mix.exists() or overwrite_waves:
+                try:
+                    w_arr = audio.load(legacy_warped)
+                    wave_mix.write_text(json.dumps(audio.rgb_waveform(w_arr)))
+                except Exception as e:
+                    log.warning("wave_mix generation failed: %s", e)
+
+        stems_root = self.path("stems")
+        stems_root.mkdir(parents=True, exist_ok=True)
+        ordered: list[str] = []
+        for name in stems_mod.STEMS:
+            if name not in stem_files:
+                continue
+            fpath = stem_files[name]
+            if not fpath.exists():
+                continue
+            legacy_stem = stems_root / f"{name}.wav"
+            self._link_or_copy(fpath, legacy_stem)
+            wave_path = stems_root / f"wave_{name}.json"
+            if not wave_path.exists() or overwrite_waves:
+                try:
+                    wave_path.write_text(json.dumps(audio.rgb_waveform(audio.load(legacy_stem))))
+                except Exception as e:
+                    log.warning("stem waveform %s failed: %s", name, e)
+            ordered.append(name)
+
+        # Preserve any extra stems not in STEMS list order
+        for name, fpath in stem_files.items():
+            if name in ordered or not fpath.exists():
+                continue
+            legacy_stem = stems_root / f"{name}.wav"
+            self._link_or_copy(fpath, legacy_stem)
+            ordered.append(name)
+
+        master = self.meta.get("master") or {}
+        out = dict(self.meta.get("out") or {})
+        duration = float(out.get("duration") or 0.0)
+        if warped is not None and warped.exists() and (duration <= 0.0 or overwrite_waves):
+            try:
+                duration = float(sf.info(str(warped)).duration)
+            except Exception:
+                pass
+        out.update({
+            "bpm": float(out.get("bpm") or master.get("bpm") or 126.0),
+            "bar1": round(float(out.get("bar1") or 0.0), 4),
+            "key": out.get("key") or master.get("key") or src.get("original_key"),
+            "warp_engine": out.get("warp_engine") or src.get("beat_engine") or "v2",
+            "duration": duration,
+            "src_duration": float(out.get("src_duration") or duration),
+            "mode": out.get("mode") or "fixed",
+            "stems": ordered,
+            "stems_quality": quality,
+        })
+        self.meta["out"] = out
+        if not self.meta.get("source") and src.get("file_path"):
+            self.meta["source"] = src["file_path"]
+        self.meta["stage"] = "ready"
+
+    def split_source_stems(
+        self,
+        source_id: str,
+        quality: str = "fast",
+        force: bool = False,
+        progress=lambda p, m: None,
+    ) -> tuple[dict[str, str], bool]:
+        """Split a v2 source's warped audio into projects/{pid}/stems/{source_id}/.
+
+        Reuses existing local stem WAVs unless force=True.
+        If source.role == 'primary', also mirrors stems into top-level legacy fields.
+        Returns (stem_map, cached).
+        """
+        from . import heavy
+
+        src = self.get_source(source_id)
+        out_dir = self.path("stems", source_id)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        model_label = stems_mod.QUALITY.get(quality, (quality, quality))[0]
+
+        cached_files: dict[str, Path] = {}
+        if not force:
+            # 1. Check existing WAVs directly in projects/{pid}/stems/{source_id}/
+            for s in stems_mod.STEMS:
+                cand = out_dir / f"{s}.wav"
+                if cand.exists():
+                    cached_files[s] = cand
+            # 2. Fall back to recorded paths on src["stems"] if all exist locally
+            if not cached_files:
+                for name, rel in (src.get("stems") or {}).items():
+                    if name == "model":
+                        continue
+                    fp = self.path(rel)
+                    if fp.exists():
+                        cached_files[name] = fp
+
+        if cached_files and not force:
+            stem_map: dict[str, str] = {"model": (src.get("stems") or {}).get("model") or model_label}
+            for name, fpath in cached_files.items():
+                stem_map[name] = str(fpath.relative_to(self.dir))
+            src["stems"] = stem_map
+            if src.get("role") == "primary":
+                self._sync_primary_legacy_stems(src, cached_files, quality, overwrite_waves=False)
+            self.save()
+            progress(1.0, f"Using cached stems ({len(cached_files)})")
+            return stem_map, True
+
+        warped = self.path(src["warped_audio_path"])
+        with heavy.LOCK:
+            files = stems_mod.separate(warped, out_dir, progress=progress, quality=quality)
+
+        stem_map = {"model": model_label}
+        for name, fpath in files.items():
+            stem_map[name] = str(fpath.relative_to(self.dir))
+        src["stems"] = stem_map
+        if src.get("role") == "primary":
+            self._sync_primary_legacy_stems(src, files, quality, overwrite_waves=force)
+        self.save()
+        return stem_map, False
+
     def save(self) -> None:
         self.meta["updated"] = time.time()
         # write a temp file and swap it in, so a request reading at the same moment never sees half a file
@@ -1047,7 +1192,23 @@ class Project(LibraryMixin, SamplerMixin, StepsMixin, EditMixin, RebuildMixin):
                 except (OSError, ValueError) as e:       # one damaged file shouldn't hide the others
                     log.warning("can't read %s: %s", d / "project.json", e)
                     continue
-                out.append({k: m.get(k) for k in ("id", "name", "stage", "updated")})
+                out_m = m.get("out") or {}
+                grid_m = m.get("grid") or {}
+                master_m = m.get("master") or {}
+                analysis_m = m.get("analysis") or {}
+                keys_m = analysis_m.get("keys") or []
+                bpm = out_m.get("bpm") or grid_m.get("bpm") or master_m.get("bpm") or analysis_m.get("bpm_grid")
+                key = out_m.get("key") or grid_m.get("key") or master_m.get("key") or (keys_m[0].get("camelot") if keys_m else None)
+                has_stems = bool(out_m.get("stems")) or any(
+                    any(k != "model" for k in (s.get("stems") or {}).keys())
+                    for s in (m.get("sources") or [])
+                )
+                out.append({
+                    **{k: m.get(k) for k in ("id", "name", "stage", "updated")},
+                    "bpm": round(float(bpm), 1) if bpm else None,
+                    "key": key or None,
+                    "has_stems": has_stems,
+                })
         return sorted(out, key=lambda m: m.get("updated") or 0, reverse=True)
 
     def summary(self) -> dict:

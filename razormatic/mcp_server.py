@@ -268,26 +268,15 @@ def _tool_reanalyze_source_beats(args: dict) -> Any:
 
 
 def _tool_split_source_stems(args: dict) -> Any:
-    from . import heavy, stems as stems_mod
-
     p = _project(args["pid"])
-    src = p.get_source(args["source_id"])
+    source_id = args["source_id"]
     quality = str(args.get("quality") or "fast")
-    if quality not in ("fast", "clean"):
-        raise ValueError("quality must be 'fast' or 'clean'")
+    if quality not in ("fast", "clean", "demucs", "demucs_ft", "fission_cloud", "inst"):
+        raise ValueError("quality must be 'fast', 'clean', 'demucs', 'demucs_ft', 'fission_cloud', or 'inst'")
+    force = bool(args.get("force", False))
 
-    warped = p.path(src["warped_audio_path"])
-    out_dir = p.path("sources", src["source_id"], "stems")
-    with heavy.LOCK:
-        files = stems_mod.separate(warped, out_dir, quality=quality)
-
-    model_label = stems_mod.QUALITY.get(quality, (quality, quality))[0]
-    stem_map: dict[str, str] = {"model": model_label}
-    for name, fpath in files.items():
-        stem_map[name] = str(fpath.relative_to(p.dir))
-    src["stems"] = stem_map
-    p.save()
-    return {"source_id": src["source_id"], "stems": stem_map}
+    stem_map, cached = p.split_source_stems(source_id, quality=quality, force=force)
+    return {"source_id": source_id, "stems": stem_map, "cached": cached}
 
 
 def _tool_detect_sections(args: dict) -> Any:
@@ -529,13 +518,14 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "split_source_stems",
-        "description": "Split a warped source into stems (fast or clean) under heavy.LOCK and save paths to sources[].stems.",
+        "description": "Split a warped source into stems saved locally to projects/{pid}/stems/{source_id}/. Reuses cached WAVs unless force=true; syncs primary source stems to legacy top-level fields.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "pid": {"type": "string"},
                 "source_id": {"type": "string"},
-                "quality": {"type": "string", "enum": ["fast", "clean"], "default": "fast"},
+                "quality": {"type": "string", "enum": ["fast", "clean", "demucs", "demucs_ft", "fission_cloud", "inst"], "default": "fast"},
+                "force": {"type": "boolean", "default": False, "description": "If true, re-run stem splitting even if local WAVs already exist."},
             },
             "required": ["pid", "source_id"],
         },

@@ -46,6 +46,34 @@ def test_build_project_context_strips_model_key():
     assert ctx["sources"][1]["stems"] == ["drums", "bass"]
 
 
+def test_build_project_context_includes_pinned_chops():
+    proj = {
+        **SAMPLE_PROJECT,
+        "samples": {
+            "s1": {
+                "name": "Spoken Hook",
+                "lane": "vocals",
+                "t0": 8.0,
+                "t1": 16.0,
+                "start_bar": 5,
+                "end_bar": 9,
+                "include_in_remix": True,
+            },
+            "s2": {
+                "name": "Ignored Chop",
+                "lane": "drums",
+                "include_in_remix": False,
+            },
+        },
+    }
+    ctx = build_project_context(proj)
+    assert "pinned_chops" in ctx
+    assert len(ctx["pinned_chops"]) == 1
+    assert ctx["pinned_chops"][0]["name"] == "Spoken Hook"
+    assert ctx["pinned_chops"][0]["source_id"] == "src_a"
+    assert ctx["pinned_chops"][0]["stem"] == "vocals"
+
+
 def test_generate_arrangement_mocked_client(monkeypatch):
     captured = {}
     valid_payload = {

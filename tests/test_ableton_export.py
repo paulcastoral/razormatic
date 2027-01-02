@@ -131,6 +131,7 @@ def test_export_als_clones_clips_injects_automation_and_removes_template(tmp_pat
         "sources": [
             {
                 "source_id": "src_a",
+                "label": "03 Kanye West - FATHER - 9A - 107.wav",
                 "stems": {"drums": str(drums_wav), "other": str(synths_wav)},
             }
         ],
@@ -151,6 +152,7 @@ def test_export_als_clones_clips_injects_automation_and_removes_template(tmp_pat
                             "dest_length_bars": 8,
                             "loop": True,
                             "gain_db": -6.0,
+                            "label": "Chorus",
                         }
                     ],
                     "automation": [
@@ -215,6 +217,7 @@ def test_export_als_clones_clips_injects_automation_and_removes_template(tmp_pat
     synths_tr = root.findall(".//Tracks/AudioTrack")[1]
 
     d_clip = drums_tr.find(".//MainSequencer/Sample/ArrangerAutomation/Events/AudioClip")
+    assert d_clip.find("./Name").attrib["Value"] == "Kanye West - FATHER · Drums (Chorus)"
     assert d_clip.attrib["Time"] == "16.000000"
     assert d_clip.find("./CurrentEnd").attrib["Value"] == "48.000000"
     assert d_clip.find("./Loop/LoopOn").attrib["Value"] == "true"
@@ -228,14 +231,16 @@ def test_export_als_clones_clips_injects_automation_and_removes_template(tmp_pat
     assert len(d_envs) == 1
     assert d_envs[0].find("./EnvelopeTarget/PointeeId").attrib["Value"] == "101"
     d_pts = d_envs[0].findall("./Automation/Events/FloatEvent")
-    assert len(d_pts) == 2
-    assert d_pts[0].attrib["Time"] == "0.000000"
-    assert d_pts[1].attrib["Time"] == "16.000000"
+    assert len(d_pts) == 3  # baseline (-63072000) + 2 timed points
+    assert d_pts[0].attrib["Time"] == "-63072000"
+    assert d_pts[1].attrib["Time"] == "0.000000"
+    assert d_pts[2].attrib["Time"] == "16.000000"
 
-    # SYNTHS AutoFilter2 Filter_Frequency automation mapped 20..20000 Hz
+    # SYNTHS AutoFilter2 Filter_Frequency automation mapped 20..19999 Hz
     s_envs = synths_tr.findall("./AutomationEnvelopes/Envelopes/AutomationEnvelope")
     assert len(s_envs) == 1
     assert s_envs[0].find("./EnvelopeTarget/PointeeId").attrib["Value"] == "202"
     s_pts = s_envs[0].findall("./Automation/Events/FloatEvent")
-    assert math.isclose(float(s_pts[0].attrib["Value"]), 20.0, rel_tol=1e-4)
-    assert math.isclose(float(s_pts[1].attrib["Value"]), 20000.0, rel_tol=1e-4)
+    assert s_pts[0].attrib["Time"] == "-63072000"
+    assert math.isclose(float(s_pts[1].attrib["Value"]), 20.0, rel_tol=1e-4)
+    assert math.isclose(float(s_pts[2].attrib["Value"]), 19999.0, rel_tol=1e-4)

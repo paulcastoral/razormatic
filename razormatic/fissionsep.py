@@ -137,8 +137,8 @@ def _child(model: str, quality: str, wav: str, out_dir: str) -> None:
 
     for dev in devices:
         try:
-            dtype = torch.bfloat16 if dev == "cuda" else torch.float32
-            print(f"PROGRESS 0.05 Loading {label} on {dev.upper()}", flush=True)
+            dtype = torch.bfloat16 if dev in ("cuda", "mps") else torch.float32
+            print(f"PROGRESS 0.05 Loading {label} on {dev.upper()} ({'bf16' if dtype == torch.bfloat16 else 'fp32'})", flush=True)
             sep = StemSeparator.from_pretrained(model, quality=quality, device=dev, dtype=dtype)
             total_chunks = max(1, _estimate_chunks(waveform.shape[1], sr, sep.overlap, sep.extend_edges))
             orig_chunk = sep._separate_chunk
@@ -149,7 +149,7 @@ def _child(model: str, quality: str, wav: str, out_dir: str) -> None:
                 res = orig_chunk(chunk)
                 done += 1
                 p = 0.1 + 0.85 * min(1.0, done / total_chunks)
-                print(f"PROGRESS {p:.4f} Splitting stems on {dev.upper()} · {label}", flush=True)
+                print(f"PROGRESS {p:.4f} Splitting stems on {dev.upper()} · {label} ({done}/{total_chunks})", flush=True)
                 return res
 
             sep._separate_chunk = _chunk_with_progress

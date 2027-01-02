@@ -24,6 +24,7 @@ STEMS = ["drums", "bass", "vocals", "guitar", "acoustic", "piano", "keys", "horn
 QUALITY = {
     "fast": ("v1-Small", "Stem Fission Small"),
     "clean": ("v1-Large", "Stem Fission Large"),
+    "fission_cloud": ("v1-Large (Modal)", "Stem Fission Large (Modal H100)"),
     "demucs": ("htdemucs", "Demucs"),
     "demucs_ft": ("htdemucs_ft", "Demucs fine-tuned"),
     "six": ("htdemucs_6s", "Demucs 6-stem"),
@@ -49,6 +50,9 @@ def _separate(wav: Path, out_dir: Path, progress=lambda p, m: None, quality: str
     if quality == "inst":
         from . import cloudsep               # only ever on the cloud GPU: it's too heavy for the Mac
         return cloudsep.run(wav, out_dir, progress)
+    if quality == "fission_cloud":
+        from . import cloudfission           # full Meta Stem Fission v1-Large (4 studio stems) on Modal
+        return cloudfission.run(wav, out_dir, progress, model="v1-Large", quality="highest")
     if quality in FISSION_FALLBACK:
         if fissionsep.available():
             model, _ = QUALITY[quality]

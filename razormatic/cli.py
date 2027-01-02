@@ -72,33 +72,9 @@ def _have_window() -> bool:
 
 
 def _run_window(url: str, port: int) -> None:
-    """Razormatic in its own Mac window (no tabs, no address bar): the server runs alongside,
-    and closing the window quits."""
-    import os
-    import socket
-    import time
-
-    import uvicorn
-    import webview
-
-    server = uvicorn.Server(uvicorn.Config("razormatic.server:app", host="127.0.0.1", port=port, log_level="warning"))
-    threading.Thread(target=server.run, daemon=True, name="razormatic-server").start()
-    for _ in range(150):                    # wait for the server (up to ~15 s on a cold start)
-        try:
-            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
-            break
-        except OSError:
-            time.sleep(0.1)
-    print(f"Razormatic is open in its own window (also at {url}). Close the window to quit.")
-    try:
-        webview.settings["ALLOW_DOWNLOADS"] = True      # the stem / export download links
-    except Exception:
-        pass
-    webview.create_window("Razormatic", url, width=1480, height=920, min_size=(1100, 680),
-                          background_color="#0b0b0c", text_select=False)
-    webview.start()
-    server.should_exit = True
-    os._exit(0)                             # the player and job threads go with the window
+    """Razormatic in its own frameless floating Mac window; closing quits the server."""
+    from . import desktop
+    desktop.launch(port=port, url=url, start_server=True)
 
 
 def _progress(p, m):

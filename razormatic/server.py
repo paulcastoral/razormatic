@@ -86,6 +86,38 @@ def projects():
     return Project.all()
 
 
+@app.post("/api/projects/remix")
+def create_remix_project(body: dict = Body(default={})):
+    """Create a fresh empty v2 Remix project (no initial upload required)."""
+    import time
+    from .project import PROJECTS, slug
+
+    raw_name = str((body or {}).get("name") or f"Remix {time.strftime('%Y-%m-%d %H%M')}").strip()
+    pid = f"{slug(raw_name)}-{uuid.uuid4().hex[:6]}"
+    folder = PROJECTS / pid
+    folder.mkdir(parents=True, exist_ok=True)
+    p = Project(folder)
+    p.meta = {
+        "id": pid,
+        "name": raw_name,
+        "source": None,
+        "created": time.time(),
+        "stage": "remix",
+        "schema_version": 2,
+        "master": {
+            "bpm": float((body or {}).get("bpm") or 126.0),
+            "bpm_custom": "bpm" in (body or {}),
+            "key": str((body or {}).get("key") or "8A"),
+            "time_signature": [4, 4],
+            "total_bars": int((body or {}).get("total_bars") or 160),
+        },
+        "sources": [],
+        "arrangement": {"lanes": []},
+    }
+    p.save()
+    return p.summary()
+
+
 @app.post("/api/projects")
 def create(file: UploadFile = File(...)):
     with tempfile.NamedTemporaryFile(delete=False, suffix=Path(file.filename or "x.wav").suffix) as tmp:
@@ -1055,6 +1087,225 @@ def _resolve_template_als(requested: str | None = None) -> Path:
     )
 
 
+_v2_src_lock = threading.Lock()
+
+
+@app.get("/api/sources/library")
+def list_source_library():
+    """Return every reusable track (v1 projects + individual v2 sources) for the Remix pickers."""
+    import json
+    from .project import PROJECTS
+
+    if not PROJECTS.exists():
+        return []
+    entries: list[dict] = []
+    for d in PROJECTS.iterdir():
+        meta_file = d / "project.json"
+        if not meta_file.exists():
+            continue
+        try:
+            m = json.loads(meta_file.read_text())
+        except (OSError, ValueError):
+            continue
+        pid = d.name
+        updated = float(m.get("updated") or 0.0)
+        # 1. Include individual v2 sources by their real track label
+        for s in m.get("sources") or []:
+            lbl = str(s.get("label") or "").strip()
+            if not lbl or lbl.lower().startswith("remix 20"):
+                continue
+            stem_keys = [k for k in (s.get("stems") or {}).keys() if k != "model"]
+            entries.append({
+                "id": pid,
+                "source_id": s.get("source_id"),
+                "name": lbl,
+                "bpm": round(float(s["original_bpm"]), 1) if s.get("original_bpm") else None,
+                "key": s.get("original_key") or None,
+                "has_stems": len(stem_keys) > 0,
+                "stem_count": len(stem_keys),
+                "updated": updated,
+            })
+        # 2. Include v1 single-track projects (skip empty v2 Remix wrappers)
+        pname = str(m.get("name") or "").strip()
+        if m.get("source") and not pname.lower().startswith("remix 20"):
+            out_m = m.get("out") or {}
+            grid_m = m.get("grid") or {}
+            an_m = m.get("analysis") or {}
+            keys_m = an_m.get("keys") or []
+            bpm = out_m.get("bpm") or grid_m.get("bpm") or an_m.get("bpm_grid")
+            key = out_m.get("key") or grid_m.get("key") or (keys_m[0].get("camelot") if keys_m else None)
+            stem_list = out_m.get("stems") or []
+            entries.append({
+                "id": pid,
+                "source_id": None,
+                "name": pname,
+                "bpm": round(float(bpm), 1) if bpm else None,
+                "key": key or None,
+                "has_stems": len(stem_list) > 0,
+                "stem_count": len(stem_list),
+                "updated": updated,
+            })
+
+    # Deduplicate by normalized track name, preferring most stems then most recent
+    best: dict[str, dict] = {}
+    for e in entries:
+        k = e["name"].strip().lower()
+        cur = best.get(k)
+        if cur is None or (e["stem_count"], e["updated"]) > (cur["stem_count"], cur["updated"]):
+            best[k] = e
+    return sorted(best.values(), key=lambda x: x["updated"], reverse=True)
+
+
+@app.post("/api/projects/{pid}/sources/from-project")
+def add_v2_source_from_project(pid: str, body: dict = Body(default={})):
+    """Attach a previous Razormatic project (or specific v2 source_id inside it) as Track A or Track B."""
+    p = get(pid)
+    src_pid = str((body or {}).get("source_project_id") or "").strip()
+    pick_sid = (body or {}).get("source_id")
+    if not src_pid:
+        raise HTTPException(400, "Provide source_project_id")
+    src_proj = get(src_pid)
+    role_val = str((body or {}).get("role") or "donor").strip().lower()
+    if role_val not in ("primary", "donor", "sample"):
+        raise HTTPException(400, "role must be 'primary', 'donor', or 'sample'")
+
+    with _v2_src_lock:
+        p.ensure_v2()
+        existing_ids = {s.get("source_id") for s in p.meta.get("sources", [])}
+        sources_root = p.path("sources")
+        if sources_root.exists():
+            existing_ids |= {d.name for d in sources_root.iterdir() if d.is_dir()}
+        source_id = None
+        for i in range(26):
+            cand = f"src_{chr(ord('a') + i)}"
+            if cand not in existing_ids:
+                source_id = cand
+                break
+        if source_id is None:
+            idx = 26
+            while f"src_{idx}" in existing_ids:
+                idx += 1
+            source_id = f"src_{idx}"
+        src_dir = p.path("sources", source_id)
+        src_dir.mkdir(parents=True, exist_ok=True)
+
+    sm = src_proj.meta
+    so = sm.get("out") or {}
+    sg = sm.get("grid") or {}
+    sa = sm.get("analysis") or {}
+    picked_v2 = None
+    if pick_sid:
+        picked_v2 = next((s for s in (sm.get("sources") or []) if s.get("source_id") == pick_sid), None)
+        if picked_v2 is None:
+            raise HTTPException(404, f"Source '{pick_sid}' not found in project '{src_pid}'")
+
+    if picked_v2 is not None:
+        src_warped = src_proj.path(picked_v2["warped_audio_path"]) if picked_v2.get("warped_audio_path") else src_proj.path("warped.wav")
+        src_raw = src_proj.path(picked_v2["file_path"]) if picked_v2.get("file_path") else None
+    else:
+        src_warped = src_proj.path("warped.wav")
+        src_raw = src_proj.path(sm["source"]) if sm.get("source") else None
+        if src_raw is None or not src_raw.exists():
+            if sm.get("sources"):
+                s0 = sm["sources"][0]
+                picked_v2 = s0
+                if s0.get("warped_audio_path") and src_proj.path(s0["warped_audio_path"]).exists():
+                    src_warped = src_proj.path(s0["warped_audio_path"])
+                if s0.get("file_path") and src_proj.path(s0["file_path"]).exists():
+                    src_raw = src_proj.path(s0["file_path"])
+    if not src_warped.exists() and (src_raw is None or not src_raw.exists()):
+        raise HTTPException(400, f"Project '{src_pid}' has no usable audio file.")
+
+    raw_dest = src_dir / f"source{(src_raw or src_warped).suffix.lower() or '.wav'}"
+    p._link_or_copy(src_raw if (src_raw and src_raw.exists()) else src_warped, raw_dest)
+    warped_dest = src_dir / "warped.wav"
+    p._link_or_copy(src_warped if src_warped.exists() else raw_dest, warped_dest)
+
+    # Reuse existing stems if present
+    stems_map: dict[str, str] = {}
+    out_stems_dir = p.path("stems", source_id)
+    found_stems: dict[str, Path] = {}
+    if picked_v2 is not None and (picked_v2.get("stems") or {}):
+        for sname, rel in (picked_v2.get("stems") or {}).items():
+            if sname == "model":
+                continue
+            cand = src_proj.path(rel)
+            if cand.exists():
+                found_stems[sname] = cand
+    if not found_stems:
+        legacy_stems_dir = src_proj.path("stems")
+        for sname in stems_mod.STEMS:
+            cand = legacy_stems_dir / f"{sname}.wav"
+            if cand.exists():
+                found_stems[sname] = cand
+    if found_stems:
+        out_stems_dir.mkdir(parents=True, exist_ok=True)
+        model_label = (picked_v2.get("stems") or {}).get("model") if picked_v2 else None
+        stems_map["model"] = str(model_label or so.get("stems_quality") or "cached")
+        for sname, fpath in found_stems.items():
+            dest_wav = out_stems_dir / f"{sname}.wav"
+            p._link_or_copy(fpath, dest_wav)
+            stems_map[sname] = str(dest_wav.relative_to(p.dir))
+
+    if picked_v2 is not None:
+        bpm = float(picked_v2.get("original_bpm") or so.get("bpm") or p.meta["master"]["bpm"])
+        key = picked_v2.get("original_key") or so.get("key")
+        label = picked_v2.get("label") or sm.get("name") or src_pid
+        downbeats = picked_v2.get("downbeats") or []
+        beat_engine = picked_v2.get("beat_engine") or "cached"
+        sections_out = picked_v2.get("sections") or []
+    else:
+        bpm = float(so.get("bpm") or sg.get("bpm") or (sm.get("master") or {}).get("bpm") or sa.get("bpm_grid") or p.meta["master"]["bpm"])
+        key = so.get("key") or sg.get("key") or (sm.get("master") or {}).get("key") or ((sa.get("keys") or [{}])[0].get("camelot") if sa.get("keys") else None)
+        label = sm.get("name") or src_pid
+        downbeats = [round(float(d), 4) for d in (sa.get("downbeats") or [])]
+        beat_engine = sa.get("beat_engine") or "cached"
+        bar_sec = (60.0 / bpm) * 4.0
+        sections_out = []
+        for i, s in enumerate(so.get("sections") or []):
+            if "start_bar" in s:
+                sections_out.append(s)
+            else:
+                sections_out.append({
+                    "id": f"sec_{i}",
+                    "label": str(s.get("kind") or "section").lower(),
+                    "start_bar": int(round(float(s.get("t0", 0.0)) / bar_sec)) + 1,
+                    "end_bar": int(round(float(s.get("t1", 0.0)) / bar_sec)) + 1,
+                    "start_sec": round(float(s.get("t0", 0.0)), 3),
+                    "end_sec": round(float(s.get("t1", 0.0)), 3),
+                    "energy": 0.8 if str(s.get("kind", "")).lower() in ("drop", "chorus") else 0.5,
+                })
+
+    src_obj = {
+        "source_id": source_id,
+        "role": role_val,
+        "label": label,
+        "file_path": str(raw_dest.relative_to(p.dir)),
+        "beat_engine": beat_engine,
+        "original_bpm": bpm,
+        "original_key": key,
+        "pitch_shift_semitones": 0,
+        "warped_audio_path": str(warped_dest.relative_to(p.dir)),
+        "downbeats": downbeats,
+        "stems": stems_map,
+        "sections": sections_out,
+    }
+
+    if role_val in ("primary", "donor"):
+        p.meta["sources"] = [s for s in p.meta["sources"] if s.get("role") != role_val]
+    p.meta["sources"].append(src_obj)
+    if role_val == "primary":
+        if not p.meta["master"].get("bpm_custom"):
+            p.meta["master"]["bpm"] = round(bpm, 1)
+        if key:
+            p.meta["master"]["key"] = key
+        if found_stems:
+            linked = {k: p.path(v) for k, v in stems_map.items() if k != "model"}
+            p._sync_primary_legacy_stems(src_obj, linked, str(stems_map.get("model") or "cached"), overwrite_waves=False)
+    p.save()
+    return {"source": src_obj, "master": p.meta["master"]}
+
+
 @app.post("/api/projects/{pid}/sources")
 def add_v2_source(
     pid: str,
@@ -1079,10 +1330,25 @@ def add_v2_source(
     if engine_val not in ("auto", "phaseit", "beat_this", "librosa"):
         raise HTTPException(400, "beat_engine must be 'auto', 'phaseit', 'beat_this', or 'librosa'")
 
-    p.ensure_v2(master_bpm=target_bpm, master_key=target_key)
-    source_id = p.next_source_id()
-    src_dir = p.path("sources", source_id)
-    src_dir.mkdir(parents=True, exist_ok=True)
+    with _v2_src_lock:
+        p.ensure_v2(master_bpm=target_bpm, master_key=target_key)
+        existing_ids = {s.get("source_id") for s in p.meta.get("sources", [])}
+        sources_root = p.path("sources")
+        if sources_root.exists():
+            existing_ids |= {d.name for d in sources_root.iterdir() if d.is_dir()}
+        source_id = None
+        for i in range(26):
+            cand = f"src_{chr(ord('a') + i)}"
+            if cand not in existing_ids:
+                source_id = cand
+                break
+        if source_id is None:
+            idx = 26
+            while f"src_{idx}" in existing_ids:
+                idx += 1
+            source_id = f"src_{idx}"
+        src_dir = p.path("sources", source_id)
+        src_dir.mkdir(parents=True, exist_ok=True)
 
     if file is not None:
         orig_name = file.filename or "source.wav"
@@ -1114,7 +1380,13 @@ def add_v2_source(
     except Exception:
         orig_key = None
 
-    use_bpm = float(target_bpm) if target_bpm is not None else float(p.meta["master"]["bpm"])
+    has_custom_bpm = bool(p.meta.get("master", {}).get("bpm_custom"))
+    if target_bpm is not None:
+        use_bpm = float(target_bpm)
+    elif role_val == "primary" and not has_custom_bpm and orig_bpm > 0:
+        use_bpm = round(float(orig_bpm), 1)
+    else:
+        use_bpm = float(p.meta["master"]["bpm"])
     use_key = target_key or p.meta["master"]["key"]
     bar1 = float(downbeats[0]) if len(downbeats) else (float(beats[0]) if len(beats) else 0.0)
 
@@ -1136,71 +1408,184 @@ def add_v2_source(
         "stems": {},
         "sections": [],
     }
+    if role_val in ("primary", "donor"):
+        p.meta["sources"] = [s for s in p.meta["sources"] if s.get("role") != role_val]
     p.meta["sources"].append(src_obj)
     p.meta["master"]["bpm"] = use_bpm
+    if target_bpm is not None:
+        p.meta["master"]["bpm_custom"] = True
     p.meta["master"]["key"] = use_key
     p.save()
     return {"source": src_obj, "master": p.meta["master"]}
 
 
+@app.patch("/api/projects/{pid}/master")
+def update_v2_master(pid: str, body: dict = Body(default={})):
+    """Update master BPM/key/total_bars and optionally re-warp loaded v2 sources."""
+    from .warp import warp_to_grid
+
+    p = get(pid)
+    p.ensure_v2()
+    master = p.meta["master"]
+    old_bpm = float(master.get("bpm") or 126.0)
+
+    if "bpm" in body and body["bpm"] is not None:
+        new_bpm = float(body["bpm"])
+        if not (60.0 <= new_bpm <= 200.0):
+            raise HTTPException(400, "BPM must be between 60 and 200.")
+        master["bpm"] = round(new_bpm, 2)
+        master["bpm_custom"] = True
+    if body.get("key"):
+        master["key"] = str(body["key"]).strip().upper()
+    if body.get("total_bars") is not None:
+        tb = int(body["total_bars"])
+        if tb < 1:
+            raise HTTPException(400, "total_bars must be >= 1.")
+        master["total_bars"] = tb
+
+    new_bpm = float(master["bpm"])
+    rewarp = bool(body.get("rewarp", True))
+    rewarped_sources: list[str] = []
+
+    if rewarp and abs(new_bpm - old_bpm) >= 0.01:
+        for src in p.meta.get("sources") or []:
+            sid = src.get("source_id")
+            if not sid:
+                continue
+            src_dir = p.path("sources", sid)
+            raw_cand = src_dir / "source_44k.wav"
+            if not raw_cand.exists() and src.get("file_path"):
+                raw_cand = p.path(src["file_path"])
+            if not raw_cand.exists():
+                continue
+            try:
+                data = audio.load(raw_cand)
+                orig_bpm = float(src.get("original_bpm") or old_bpm)
+                dbs = src.get("downbeats") or []
+                bar1 = float(dbs[0]) if dbs else 0.0
+                # Re-warp audio using uniform beat spacing at orig_bpm if beat list isn't persisted
+                dur = len(data) / float(audio.SR)
+                step = 60.0 / max(orig_bpm, 1.0)
+                beats = np.arange(bar1, dur, step, dtype=float)
+                if len(beats) >= 2:
+                    wr = warp_to_grid(data, beats, orig_bpm, new_bpm, bar1)
+                    warped_path = src_dir / "warped.wav"
+                    audio.save(warped_path, wr.audio)
+                    src["warped_audio_path"] = str(warped_path.relative_to(p.dir))
+                    rewarped_sources.append(sid)
+            except Exception as e:
+                log.warning("Re-warp failed for %s: %s", sid, e)
+
+            # Time-stretch existing cached stems proportionally to keep them aligned
+            stems_map = src.get("stems") or {}
+            stem_ratio = new_bpm / old_bpm if old_bpm > 0 else 1.0
+            if stems_map and abs(stem_ratio - 1.0) >= 0.001:
+                try:
+                    import pyrubberband as pyrb
+                    for k, rel in list(stems_map.items()):
+                        if k == "model":
+                            continue
+                        fp = p.path(rel)
+                        if fp.exists():
+                            y, sr = sf.read(str(fp), dtype="float32", always_2d=True)
+                            stretched = pyrb.time_stretch(y, sr, stem_ratio)
+                            sf.write(str(fp), stretched, sr, subtype="FLOAT")
+                except Exception as e:
+                    log.warning("Stem stretch skipped for %s: %s", sid, e)
+
+        if isinstance(p.meta.get("out"), dict):
+            p.meta["out"]["bpm"] = new_bpm
+            if body.get("key"):
+                p.meta["out"]["key"] = master["key"]
+
+    p.save()
+    return {**p.summary(), "rewarped_sources": rewarped_sources}
+
+
 @app.post("/api/projects/{pid}/sources/{source_id}/prep")
 def prep_v2_source(pid: str, source_id: str, body: dict = Body(default={})):
-    """Run stem separation + section detection under heavy.LOCK for a v2 source."""
+    """Run stem separation + section detection in a background job with live progress."""
     from . import heavy, sections as sections_mod
 
     p = get(pid)
     try:
-        src = p.get_source(source_id)
+        p.get_source(source_id)
     except KeyError:
         raise HTTPException(404, f"No source '{source_id}'")
 
-    quality = str((body or {}).get("quality") or "fast").strip().lower()
-    if quality not in ("fast", "clean"):
-        raise HTTPException(400, "quality must be 'fast' or 'clean'")
+    quality = str((body or {}).get("quality") or "demucs").strip().lower()
+    if quality not in ("fast", "clean", "demucs", "demucs_ft", "inst", "fission_cloud"):
+        raise HTTPException(400, "quality must be 'demucs', 'demucs_ft', 'fast', 'clean', 'fission_cloud', or 'inst'")
+    force = bool((body or {}).get("force", False))
     snap_bars = int((body or {}).get("snap_bars") or 4)
 
-    warped = p.path(src["warped_audio_path"])
-    out_dir = p.path("sources", source_id, "stems")
-    bpm = float(p.meta["master"]["bpm"])
-    beats_per_bar = int(p.meta["master"].get("time_signature", [4, 4])[0])
+    def _run_prep(progress=lambda pr, msg: None):
+        proj = get(pid)
+        src = proj.get_source(source_id)
+        warped = proj.path(src["warped_audio_path"])
+        bpm = float(proj.meta["master"]["bpm"])
+        beats_per_bar = int(proj.meta["master"].get("time_signature", [4, 4])[0])
 
-    with heavy.LOCK:
-        files = stems_mod.separate(warped, out_dir, quality=quality)
-        model_label = stems_mod.QUALITY.get(quality, (quality, quality))[0]
-        stem_map: dict[str, str] = {"model": model_label}
-        for name, fpath in files.items():
-            stem_map[name] = str(fpath.relative_to(p.dir))
-        src["stems"] = stem_map
+        progress(0.02, f"Waiting for audio engine ({src.get('label', source_id)})…")
+        stem_map, cached = proj.split_source_stems(
+            source_id=source_id,
+            quality=quality,
+            force=force,
+            progress=lambda pr, msg: progress(0.05 + float(pr) * 0.75, msg),
+        )
+        src = proj.get_source(source_id)
+        with heavy.LOCK:
+            progress(0.84, f"Detecting sections · {src.get('label', source_id)}")
+            try:
+                secs = sections_mod.detect_sections(
+                    wav_path=warped,
+                    bpm=bpm,
+                    downbeats=src.get("downbeats"),
+                    beats_per_bar=beats_per_bar,
+                    snap_bars=snap_bars,
+                )
+            except Exception as e:
+                log.warning("allin1 detect_sections failed (%s); falling back to built-in sections.detect", e)
+                y, sr = sf.read(str(warped), always_2d=False)
+                raw_secs = sections_mod.detect(y, sr, bpm=bpm, bar1=0.0)
+                bar_sec = (60.0 / bpm) * beats_per_bar
+                secs = [
+                    {
+                        "id": f"sec_{i}",
+                        "label": str(s["kind"]).lower(),
+                        "start_bar": int(round(s["t0"] / bar_sec)) + 1,
+                        "end_bar": int(round(s["t1"] / bar_sec)) + 1,
+                        "start_sec": round(float(s["t0"]), 3),
+                        "end_sec": round(float(s["t1"]), 3),
+                        "energy": 0.5,
+                    }
+                    for i, s in enumerate(raw_secs)
+                ]
+            src["sections"] = secs
 
-        try:
-            secs = sections_mod.detect_sections(
-                wav_path=warped,
-                bpm=bpm,
-                downbeats=src.get("downbeats"),
-                beats_per_bar=beats_per_bar,
-                snap_bars=snap_bars,
-            )
-        except Exception as e:
-            log.warning("allin1 detect_sections failed (%s); falling back to built-in sections.detect", e)
-            y, sr = sf.read(str(warped), always_2d=False)
-            raw_secs = sections_mod.detect(y, sr, bpm=bpm, bar1=0.0)
-            bar_sec = (60.0 / bpm) * beats_per_bar
-            secs = [
-                {
-                    "id": f"sec_{i}",
-                    "label": str(s["kind"]).lower(),
-                    "start_bar": int(round(s["t0"] / bar_sec)) + 1,
-                    "end_bar": int(round(s["t1"] / bar_sec)) + 1,
-                    "start_sec": round(float(s["t0"]), 3),
-                    "end_sec": round(float(s["t1"]), 3),
-                    "energy": 0.5,
-                }
-                for i, s in enumerate(raw_secs)
-            ]
-        src["sections"] = secs
+        from . import audio_intel, settings as _settings
+        api_key = _settings.get_gemini_api_key()
+        if api_key:
+            progress(0.92, f"Listening for hooks & spoken word · {src.get('label', source_id)}")
+            try:
+                model = str(_settings.get("gemini_model") or "gemini-3.5-flash")
+                src["highlights"] = audio_intel.analyze_source_highlights(
+                    source=src,
+                    project_dir=proj.dir,
+                    bpm=bpm,
+                    api_key=api_key,
+                    model=model,
+                    beats_per_bar=beats_per_bar,
+                )
+            except Exception as e:
+                log.warning("audio_intel highlight detection skipped for %s: %s", source_id, e)
+                src.setdefault("highlights", [])
 
-    p.save()
-    return {"source": src}
+        proj.save()
+        progress(1.0, f"Ready · {src.get('label', source_id)}")
+        return {"source": src, "stems_cached": cached}
+
+    return {"job": job(_run_prep)}
 
 
 @app.post("/api/projects/{pid}/export-als")
@@ -1244,11 +1629,11 @@ def remix_generate(pid: str, body: dict = Body(default={})):
     if not prompt:
         raise HTTPException(400, "Provide a remix prompt.")
 
-    model = str((body or {}).get("model") or _settings.get("gemini_model") or "gemini-2.5-flash")
+    model = str((body or {}).get("model") or _settings.get("gemini_model") or "gemini-3.5-flash")
     auto_export = bool((body or {}).get("auto_export", True))
 
     try:
-        arrangement = remix_ai.generate_arrangement(p.meta, prompt, api_key=api_key, model=model)
+        arrangement = remix_ai.generate_arrangement(p.meta, prompt, api_key=api_key, model=model, project_dir=p.dir)
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:
@@ -1275,6 +1660,30 @@ def remix_generate(pid: str, body: dict = Body(default={})):
         "clip_count": clip_count,
         "als_path": als_path_str,
     }
+
+
+@app.patch("/api/projects/{pid}/samples/{sid}/remix")
+def toggle_sample_for_remix(pid: str, sid: str, body: dict = Body(default={})):
+    """Toggle include_in_remix flag on a Sampler chop so Remix AI pins it in arrangements."""
+    p = get(pid)
+    samples = p.samples()
+    if sid not in samples:
+        raise HTTPException(404, f"No sample '{sid}'")
+    sm = samples[sid]
+    include = bool((body or {}).get("include_in_remix", not bool(sm.get("include_in_remix"))))
+    sm["include_in_remix"] = include
+    if include:
+        primary = next((s for s in (p.meta.get("sources") or []) if s.get("role") == "primary"), None)
+        bpm = float((p.meta.get("master") or {}).get("bpm") or (p.meta.get("out") or {}).get("bpm") or 126.0)
+        bar_sec = (60.0 / max(bpm, 1.0)) * 4.0
+        sm["source_id"] = (body or {}).get("source_id") or sm.get("source_id") or (primary["source_id"] if primary else None)
+        sm["stem"] = (body or {}).get("stem") or sm.get("stem") or sm.get("lane") or "vocals"
+        if sm.get("t0") is not None:
+            sm["start_bar"] = max(1, int(round(float(sm["t0"]) / bar_sec)) + 1)
+        if sm.get("t1") is not None:
+            sm["end_bar"] = max(int(sm.get("start_bar") or 1) + 1, int(round(float(sm["t1"]) / bar_sec)) + 1)
+    p.save()
+    return {"sample": sm}
 
 
 @app.post("/api/projects/{pid}/open-als")

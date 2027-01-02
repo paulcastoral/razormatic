@@ -9,8 +9,9 @@ from pathlib import Path
 PATH = Path.home() / "Razormatic" / "settings.json"
 DEFAULTS = {
     "cloud_deployed": None,        # fingerprint of the cloudsep.py last deployed to Modal
+    "fission_cloud_deployed": None,  # fingerprint of cloudfission.py last deployed to Modal
     "beat_engine": "beat_this",    # "phaseit", "beat_this", "librosa", or "auto"
-    "gemini_model": "gemini-2.5-flash",
+    "gemini_model": "gemini-3.5-flash",
     "gemini_api_key": "",
 }
 _lock = threading.Lock()
